@@ -4,92 +4,58 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this project is
 
-CleanInsider is an end-to-end pipeline that turns **insider-purchase filings into automated equity trades**. It scrapes insider trades (OpenInsider), fundamentals (SEC EDGAR), technicals + macro (Stooq), engineers a feature table, trains walk-forward LightGBM ensembles, and runs daily inference that sizes and submits orders through Alpaca (paper mode by default). The full pipeline is meant to run unattended via GitHub Actions.
+CleanInsider trades **insider open-market purchases (SEC Form 4) intraday, right after
+EDGAR acceptance**. v2 (branch `rebuild/event-driven`) replaced the v1 ML pipeline after an
+audit (`docs/REBUILD_PLAN.md`): the edge sits between the filing and the next open, so v2
+is an event-driven daemon with a simple pre-registered rule, no model.
 
-The data flows in four stages, each with its own root-level entry point:
+Current state: a **frozen forward paper test** (`docs/PREREGISTRATION.md`, 2026-12-03):
+liquid ($10 raw close, $5M median $-vol), CEO/CFO filer, ≥ $10k purchase, EDGAR acceptance
+09:30–15:49 ET, enter on detection (limit ask + 10 bps, cancel at acceptance + 10 min),
+OCO ±5 % from the fill, time exit on the 5th trading day, 10 % per name. Evidence:
+`results/latency_study.md`, `results/skeptic_report.md`. **Do not change the rule,
+parameters or stop rule while the test runs** — `tests/live/test_prereg.py` pins
+`config/live.yaml`; any change means a new pre-registration.
 
-```
-scrape_data.py  ──►  features + preprocessing + targets   (data/scrapers/…)
-train_walk_forward.py  ──►  LightGBM ensembles            (data/models/…)
-scripts/prepare_deploy.py  ──►  flattened models for Drive (deploy/…)
-run_inference.py  ──►  live signals + Alpaca trades        (logs/…, Google Sheets)
-```
+## Layout
 
-## Environment & common commands
+| Path | What |
+|---|---|
+| `src/live/` | v2 live daemon (`run_live.py`): EDGAR atom poller → Form 4 XML parser → signal rule → Alpaca execution/OCO/time exits, SQLite store, control plane (kill switch / flatten / lease), notifications, pre-registered tracker (`prereg.py`) |
+| `src/research/` | v2 research: OpenInsider row scraper, point-in-time events (`events.py`), Alpaca SIP bar store (`bars.py`, `market.py`), honest backtester (`backtest_v2.py`), live/research parity replay (`live_parity.py`) |
+| `src/common/` | logic shared by research and live (`insider_roles.py`: the CEO/CFO regexes) — never fork it |
+| `scripts/research/` | research pipeline scripts (`build_bar_store.py`, `build_events.py`, `run_latency_study.py`, source-parity fixture fetch) |
+| `config/live.yaml` | daemon config (schema + defaults in `src/live/config.py`; unknown keys rejected) |
+| `deploy/README_LIVE.md` | operator guide: VPS/Docker, Windows, GitHub Actions mode, control plane, monitoring |
+| `docs/` | `REBUILD_PLAN.md` (why v2, phases), `PREREGISTRATION.md` (frozen spec), `DATA_REFRESH.md` |
+| legacy v1 | `scrape_data.py`, `train_walk_forward.py`, `run_inference.py`, `run_backtest.py`, `src/alpaca/`, `src/scrapers/`, `src/preprocess*`, `daily_inference.yaml` — kept for reference, **not** the live system |
 
-Windows dev machine, PowerShell. Python 3.10/3.11. Virtualenv lives in `.venv`.
+## Commands (Windows, PowerShell, repo root; `.venv` is Python 3.13)
 
 ```powershell
-# Activate venv (Windows)
-.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+.venv\Scripts\python.exe -m pytest tests -q -m "not slow and not integration"   # CI suite
+.venv\Scripts\python.exe -m pytest tests/live/test_replay_parity.py -m slow     # needs data/
+ruff check <files>; black <files>          # line length 88 (pyproject.toml)
 
-# Lint & format (config in pyproject.toml: black + ruff, line-length 88)
-ruff check src
-black src
-
-# Tests
-pytest tests/                         # full pytest suite
-python tests/run_tests.py             # fast direct runner (no model loading)
-python tests/run_tests.py --full      # include the 25-model loading test
-pytest tests/test_parity.py           # train-vs-inference feature parity
+python run_live.py run --config config/live.yaml          # daemon (paper by default)
+python run_live.py status | prereg-report | reset-kill-switch --by <name> | flatten --yes-i-really-mean-it
+python -m src.research.live_parity [--basis vwap]          # live vs research event parity
 ```
 
-There is no `conftest.py`; tests insert the project root on `sys.path` themselves and import via `from src.alpaca...`. Always run Python from the repo root so the `src` package resolves.
-
-## Pipeline entry points (run from repo root)
-
-| Command | Purpose |
-|---|---|
-| `python scrape_data.py --weeks 3` | Scrape features, preprocess into folds, generate targets |
-| `python scrape_data.py --target_only True` | Skip feature scraping/preprocessing, regenerate targets only |
-| `python train_walk_forward.py` | Walk-forward train LightGBM classifier+regressor per (strategy, seed, fold) |
-| `python run_inference.py --dry-run` | Scrape live events, predict, size positions — **no orders** |
-| `python run_inference.py --no-trade --output signals.parquet` | Signals only, save to file |
-| `python run_inference.py --model model_1w_tp5_sl5` | Full live run for one strategy (what CI calls) |
-| `python scripts/prepare_deploy.py` | Flatten `data/models/` into `deploy/` for Google Drive upload |
-
-> **Critical gotcha:** `src/scrape_features.py` and `src/scrape_targets.py` have their expensive scraping/calculation steps **commented out by design**. As shipped, `scrape_features.py` only *merges* pre-existing component parquets in `data/scrapers/features/components/`, and `scrape_targets.py` only runs the spread estimator. To do a real scrape you must uncomment the relevant blocks. Don't assume `scrape_data.py` re-fetches everything.
-
-## Central configuration — `src/config.py`
-
-Everything path- and parameter-related is centralized here; **always read/modify config through this module**, don't hardcode paths elsewhere. Loads `.env` via `python-dotenv`. Key conventions encoded here:
-
-- **Strategy tuple** `(timepoint, take_profit, stop_loss)`, e.g. `("1w", 0.05, -0.05)`. `DEFAULT_STRATEGY` is the 1-week 5%/-5% strategy.
-- **Strategy → folder string**: `f"{timepoint}_tp{tp}_sl{sl}"` with `.` replaced by `p` → `1w_tp0p05_sl-0p05`. This naming is reproduced independently in `inference.py`, `training_pipeline.py`, and `prepare_deploy.py` — keep them in sync.
-- **Ensemble** = `ENSEMBLE_FOLDS [1..5]` × `ENSEMBLE_SEEDS [42,123,2024,456,567]` = 25 models. Buy when ≥ `ENSEMBLE_VOTE_THRESHOLD` (0.5) of classifiers vote 1.
-- **Target column naming**: `alpha_{timepoint}_tp{tp}_sl{sl}` (note the `alpha_` prefix — these columns are excluded from feature matrices during training).
-- **Risk limits**: `MAX_POSITION_SIZE` 5%, `MAX_TOTAL_EXPOSURE` 300% (margin, for paper), `MIN_POSITION_DOLLARS` $100, `MAX_SPREAD_COST` 3%.
-- **Secrets from env**: `ALPACA_API_KEY`, `ALPACA_SECRET_KEY`, `PAPER_MODE`, `GOOGLE_DRIVE_CREDENTIALS`, `GDRIVE_MODELS_FOLDER_ID`, `GDRIVE_LOG_SHEET_ID`.
-
-## Architecture details
-
-### Feature → preprocessing → targets (`src/scrapers`, `src/preprocess`)
-- **Feature scraping** (`src/scrapers/feature_scraper/`): OpenInsider trades, SEC EDGAR annual statements, Stooq technical indicators, macro series. Outputs component parquets, then `scrape_features.py` merges them into `raw_features.parquet`.
-- **Preprocessing** (`src/preprocess_features.py` + `FoldProcessor`): a **2-pass walk-forward** scheme. Time-based splits = `num_folds + 2` (validation folds + one held-out test set). Pass 1 learns drop rules (correlation > 0.8, variance < 1e-4, missing > 0.6) per fold and computes the **intersection of surviving features** → `common_features.json`. Pass 2 transforms and writes `fold_i/{training,validation}_data.parquet` + the test set. The test set is always transformed with the **largest** training fold's processor to avoid leakage.
-- **Targets** (`src/scrapers/target_scraper/`): master event list → per-event TP/SL outcome calc (batched, restartable) → per-fold label files → Corwin-Schultz spread estimates. Spreads are merged into training as `corwin_schultz_spread` (a real trading-cost feature, not just a label).
-
-### Training (`src/training_pipeline.py` — `ModelTrainer`)
-For each `(seed, strategy, threshold)` × fold: imputation values are learned **from the training set only** (median), feature selection runs on imputed training data (`top_n=100`), then a LightGBM classifier (binary: return ≥ threshold%) and a regressor (continuous return, fit on positive examples only) are trained. Models save to `data/models/{strategy}/fold_{f}/seed_{s}/{classifier,regressor,metadata}.pkl`. `metadata.pkl` carries `selected_features` and `imputation_values` — inference depends on these.
-
-### Inference & trading (`src/alpaca/`)
-- `EnsemblePredictor` (`inference.py`): loads all 25 models, rebuilds the **exact per-model feature matrix** from each model's `selected_features` (missing features filled with that model's training imputation value, else 0), majority-votes for buy signal, averages regressor outputs for predicted return.
-- `LiveFeatureGenerator` (`live_features.py`): re-scrapes recent insider events and regenerates the *same* feature set. Injects a placeholder `corwin_schultz_spread = 0.005` because live spreads come from Alpaca quotes at sizing time instead.
-- `PositionSizer` (`position_sizer.py`): min-max scales predicted returns to `[0.25, 1.0]`, applies a spread haircut (`reference_spread / half_spread`, capped at 1, zeroed above `MAX_SPREAD_COST`), then enforces dollar position/exposure caps.
-- `AlpacaTradingClient` (`trading_client.py`): wraps `alpaca-py`; imports are guarded so the module loads even without the SDK. Uses limit orders (0.1% below mid) by default. Fetches live bid/ask spreads and prices.
-- `GoogleDriveClient` (`google_drive.py`): downloads models and logs trades/performance to Google Sheets, keyed by `model_id`.
-
-`run_inference.py` orchestrates: download models → scrape live features → filter tradable → predict → **skip already-held tickers** → size with live spreads → execute (unless `--dry-run`/`--no-trade`) → log.
-
-### Deployment & CI
-- `scripts/prepare_deploy.py` flattens `fold_X/seed_Y/*.pkl` into `deploy/{model}/weights/fold{X}_seed{Y}_*.pkl` plus `preprocessing/` (uses fold 5's artifacts). Upload `deploy/` to Google Drive.
-- `.github/workflows/daily_inference.yaml`: weekday cron after market open. Matrix of three strategies (`model_1w_tp5_sl5`, `model_2w_tp5_sl5`, `model_1m_tp5_sl5`). Pulls weights from Drive via **rclone**, **reconstructs** the `fold_X/seed_Y/` tree from the flattened filenames, then runs `run_inference.py --model <id>`. `PAPER_MODE` is forced to `true`.
+Always run from the repo root so `src` resolves (tests add the root to `sys.path`).
 
 ## Conventions & cautions
 
-- Models, data, and artifacts live under `data/` and `deploy/`, which are git-ignored. `.gitignore` also ignores `*.json` and `*.csv` globally — be deliberate if you ever need to commit a JSON.
-- `.env` and `service_account.json` at the repo root hold live credentials. They are git-ignored; never read, print, or commit their contents.
-- The README is partially stale (references a non-existent `scrape_data.py --weeks` Linux-style workflow and an out-of-date overview). Trust this file and `src/config.py` over the README for the current architecture.
-- The strategy-string and ensemble fold/seed lists are duplicated across modules. When changing folds, seeds, or the naming scheme, update `config.py`, `inference.py`, `training_pipeline.py`, `prepare_deploy.py`, and the CI matrix together.
-</content>
-</invoke>
+- Paper by default; live needs `paper: false` AND env `LIVE_TRADING_CONFIRMED=yes`.
+  GitHub Actions mode forces paper.
+- Secrets come from env / `.env` (`ALPACA_API_KEY`, `ALPACA_SECRET_KEY`, `NTFY_TOPIC`,
+  `SEC_USER_AGENT`, …). `.env` and `service_account.json` hold live credentials: never
+  read, print or commit them.
+- SEC: descriptive User-Agent with contact e-mail, ≤ 10 req/s. Alpaca free plan: real-time
+  is IEX only; SIP history only for data ≥ 15 min old (daily bars, monitoring).
+- Research data and bar caches live under `data/` (git-ignored); `.gitignore` also ignores
+  `*.json` / `*.csv` globally.
+- Timestamps: tz-aware; EDGAR acceptance is America/New_York; the store keeps UTC ISO.
+  Use the exchange calendar (`src/live/market_calendar.py`) for sessions and half days.
+- Every daemon task is idempotent (deterministic client order ids, write-ahead order rows);
+  keep it that way when adding broker calls.

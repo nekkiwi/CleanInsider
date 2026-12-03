@@ -6,7 +6,7 @@
 
 1. Polls the SEC EDGAR Form 4 feed every 15 s, 06:00–20:00 ET on NYSE trading days
    (idles overnight/weekends, still writing a heartbeat at least every 60 s).
-2. Filters insider purchases with the validated strategy and sizes positions.
+2. Filters insider purchases with the pre-registered rule (below) and sizes positions.
 3. Trades on Alpaca — **paper account by default**.
 4. Keeps all state in SQLite (WAL) at `state/live.db` (path set in config) and writes
    JSON-lines logs to `logs/live/`.
@@ -21,6 +21,48 @@ Subcommands (all take `--config config/live.yaml`):
 | `reset-kill-switch --by <name>` | Clear a tripped kill switch via the control plane; the daemon applies it within ~1 min and rebases the drawdown high-water mark to current equity |
 | `replay --from YYYY-MM-DD --to YYYY-MM-DD` | Dry-run the pipeline over past filings (no orders) |
 | `flatten --yes-i-really-mean-it` | Request an emergency exit via the control plane: the running daemon trips the kill switch, cancels protection and market-sells every bot position in regular hours, and acknowledges only once every position has a working exit |
+| `prereg-report [--enforce] [--trades]` | Pre-registered forward-test statistics and stop status (exit 1 if a stop rule fires); `--enforce` trips the kill switch through the control plane |
+
+## Pre-registered forward paper test (current configuration)
+
+`config/live.yaml` implements `docs/PREREGISTRATION.md` (frozen 2026-12-03) exactly;
+`tests/live/test_prereg.py` pins every value. **Changing any strategy/sizing value
+ends the test** (start a new pre-registration instead).
+
+| Rule | Implementation |
+|---|---|
+| Original Form 4, ≥ 1 code-P purchase, total ≥ $10,000 | `4/A` ignored; value = Σ shares × price over the filing's code-P rows (`min_transaction_value: 10000`) |
+| Filer is CEO/CFO | primary reporting owner's `officerTitle` vs the research regex (`src/common/insider_roles.py`, shared with `src/research/events.py`) |
+| No cluster, no 10b5-1 filter | `min_cluster_insiders: 1`, `exclude_10b5_1: false` |
+| Universe | RAW (unadjusted) SIP daily bars strictly before the acceptance date, last 20 sessions: last close ≥ $10 (bar required on the prior session), median close × volume ≥ $5M (≥ 15 bars) |
+| Session | `entry_mode: on_detection`: only acceptance 09:30–15:49:59 ET (12:49:59 on early closes, exchange calendar). Pre-market / after-hours / late filings are stored as skipped with reason `session:pre|ah|rth_late|nontrading` |
+| Cooldown | 5 trading days per ticker from the last *qualifying* filing (any session, traded or not; a filing blocked by the cooldown does not extend it) |
+| Entry | on detection: marketable limit ask + 10 bps (cap 50; IEX quote → last trade → minute bar fallback); not submitted after, and cancelled at, **acceptance + 10 min** (`cancel_anchor: acceptance`) |
+| Exit | OCO after the fill, TP +5 % / SL −5 % from the **actual average fill price**; otherwise market sell 10 min before the close on the 5th trading day after entry |
+| Sizing | 10 % of equity per name, gross ≤ 100 %, max 10 positions, paper |
+
+Known, deliberate deviations from the research simulation: a second entry in a
+ticker that is still held is skipped (`already_held`; research allowed it, ≈ 6 of
+956 RTH events 2016–2026); the IEX spread guard (`max_spread_pct`) defers an entry
+while the quote is > 2 % wide; daily-loss / drawdown kill switches remain active.
+The $-volume uses close × volume as the pre-registration states; the research
+build used VWAP × volume — the only difference this makes over 2025–2026 is one
+extra live event (CCNE 2026-04-27, $5.01M vs $4.99M).
+
+**Monitoring.** The daily ntfy summary (and `prereg-report`) shows N closed
+trades, mean / SD / t of the per-trade net excess return vs SPY over the identical
+holding window (entry fill → exit fill, SPY 1-min SIP bars), the fill rate of
+qualifying signals (capacity skips excluded), and the median entry shortfall vs
+the 5-min VWAP starting at acceptance + 5 min. Stop rules: at N = 40/80/120/160/200
+stop if the mean is below −41/−18/−9/−3/+1 bps; after 30 executed trades halt if
+the median shortfall > 15 bps or the fill rate < 70 %. A fired stop trips the kill
+switch through the control plane (reason `prereg_stop_*`) and sends a CRITICAL
+alert; per the pre-registration that ends the test — do not just reset it.
+
+**Parity checks.** `python -m src.research.live_parity [--basis vwap]` replays
+research filings 2025–2026 through the live signal code (identical with
+`--basis vwap`); `pytest tests/live/test_source_parity.py` re-checks 150 SEC Form 4
+documents against the OpenInsider research rows offline.
 
 ## Paper first — the two-key live gate
 
@@ -254,8 +296,8 @@ state. A manual `workflow_dispatch` runs in its own group `live-daemon-manual`
 because GitHub keeps only one *pending* run per group and a manual run would
 otherwise replace a queued scheduled session; if it overlaps a live session, the
 lease makes it wait/refuse. Expect a ~1–2 min gap per handoff (runner boot, pip
-install, state pull); filings in the gap are caught up on start, but signals older
-than `max_entry_delay_minutes` are skipped.
+install, state pull); filings in the gap are caught up on start, but a signal whose
+acceptance + 10 min entry window has passed is skipped (`stale`).
 
 **Coverage watchdog.** `.github/workflows/live_watchdog.yaml` runs
 `scripts/control_watchdog.py --config config/live.yaml --alert` every 30 min on
