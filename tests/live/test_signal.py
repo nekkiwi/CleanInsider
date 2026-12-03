@@ -187,7 +187,7 @@ def test_replay_parity_cluster_and_cooldown():
     ]
     bars = [
         DailyBar(date(2026, 11, 1) + timedelta(days=i), 1, 1, 1, 50, 1e6)
-        for i in range(29)
+        for i in range(30)  # through Mon 2026-11-30, the session before
     ]
     decisions = replay_events(
         list(reversed(events)),

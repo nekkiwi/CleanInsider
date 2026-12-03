@@ -431,9 +431,12 @@ class ExecutionEngine:
 
     # ------------------------------------------------------------------ #
     def cancel_stale_entries(self) -> int:
-        """Cancel entry orders still unfilled after cancel_unfilled_after_min."""
+        """Cancel entry orders still unfilled ``cancel_unfilled_after_min`` after
+        the filing's EDGAR acceptance (``cancel_anchor: acceptance``, the
+        pre-registered rule) or after submission."""
         now = self.clock.now()
-        cutoff = now - timedelta(minutes=self.cfg.execution.cancel_unfilled_after_min)
+        window = timedelta(minutes=self.cfg.execution.cancel_unfilled_after_min)
+        by_acceptance = self.cfg.execution.cancel_anchor == "acceptance"
         n = 0
         for o in self.store.open_orders(purpose="entry"):
             if (
@@ -442,7 +445,12 @@ class ExecutionEngine:
                 or o.status == "pending_cancel"
             ):
                 continue
-            if o.submitted_at > cutoff:
+            start = o.submitted_at
+            if by_acceptance and o.accession:
+                ev = self.store.get_event(o.accession)
+                if ev is not None:
+                    start = ev.accepted_at
+            if now < start + window:
                 continue
             try:
                 self.broker.cancel_order(o.broker_order_id)

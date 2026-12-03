@@ -43,7 +43,9 @@ from src.live.signal import (
     build_context,
     evaluate,
     event_from_filing,
+    is_cooldown_anchor,
     plan_entry,
+    universe_for,
 )
 from src.live.state_sync import (
     NoopStateSync,
@@ -592,49 +594,59 @@ class LiveDaemon:
         held = {p.symbol for p in self.store.active_positions()} | {
             o.symbol for o in self.store.open_orders(purpose="entry")
         }
-        last_entry = self.store.last_entry_signal_time(ev.ticker)
-        # Cheap filters first; fetch bars only if everything else passes.
+        last_anchor = self.store.last_cooldown_anchor(ev.ticker)
+        # Cheap filters first; fetch bars only if every rule filter except the
+        # universe passes (or only execution-level reasons remain), because a
+        # qualifying filing must anchor the cooldown even if it is not traded.
         ctx = build_context(
             ev,
             history=history,
             bars=[],
             cfg=s,
             cal=self.cal,
-            last_entry_at=last_entry,
+            last_entry_at=last_anchor,
             held_symbols=held,
         )
         ok, reasons = evaluate(ev, ctx, s)
-        if reasons == ("no_daily_bars",):
+        bars_fetched = False
+        if "no_daily_bars" in reasons and is_cooldown_anchor(
+            [r for r in reasons if r != "no_daily_bars"]
+        ):
+            # universe from RAW bars strictly before the ACCEPTANCE date
             bars = self.md.daily_bars(
-                ev.ticker, to_et(now).date(), s.universe.adv_lookback_days
+                ev.ticker, to_et(ev.accepted_at).date(), s.universe.adv_lookback_days
             )
-            ctx = replace(
-                ctx,
-                stats=build_context(
-                    ev,
-                    history=[],
-                    bars=bars,
-                    cfg=s,
-                    cal=self.cal,
-                    last_entry_at=None,
-                    held_symbols=set(),
-                ).stats,
-            )
+            bars_fetched = True
+            ctx = replace(ctx, stats=universe_for(bars, ev.accepted_at, s, self.cal))
             ok, reasons = evaluate(ev, ctx, s)
-        elif not ok:
+        if not bars_fetched:
             # bars were never fetched; don't report that as a failure reason
             reasons = tuple(r for r in reasons if r != "no_daily_bars")
+        anchor = bars_fetched and is_cooldown_anchor(reasons)
         plan = None
+        if ok:
+            # session / staleness first: an after-hours filing is "skipped:
+            # session" whatever the risk state
+            plan, skip = plan_entry(
+                ev.accepted_at,
+                now,
+                s,
+                self.cal,
+                self.cfg.execution.quote_wait_s,
+                entry_window=timedelta(
+                    minutes=self.cfg.execution.cancel_unfilled_after_min
+                ),
+            )
+            if skip:
+                ok, reasons, plan = False, (skip,), None
         if ok:
             gate = self.risk.entries_allowed()
             if not gate.ok:
-                ok, reasons = False, tuple(f"gate:{r}" for r in gate.reasons)
-        if ok:
-            plan, skip = plan_entry(
-                ev.accepted_at, now, s, self.cal, self.cfg.execution.quote_wait_s
-            )
-            if skip:
-                ok, reasons = False, (skip,)
+                ok, reasons, plan = (
+                    False,
+                    tuple(f"gate:{r}" for r in gate.reasons),
+                    None,
+                )
         sig = SignalRow(
             accession=ev.accession,
             ticker=ev.ticker,
@@ -647,6 +659,7 @@ class LiveDaemon:
             deadline=plan.deadline if plan else None,
             status="pending" if ok else "skipped",
             detail=_ctx_detail(ctx, ev),
+            cooldown_anchor_at=ev.accepted_at if anchor else None,
         )
         self.store.upsert_signal(sig)
         log.info(

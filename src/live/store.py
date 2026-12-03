@@ -111,6 +111,13 @@ MIGRATIONS: list[str] = [
     UPDATE orders SET created_at = updated_at WHERE created_at IS NULL;
     ALTER TABLE kill_switch ADD COLUMN hwm_rebased_to REAL;
     """,
+    # v3: issuer cooldown anchored on the last QUALIFYING filing (pre-registered,
+    # = research dedupe): acceptance time of filings that passed every rule
+    # filter, whether or not they were traded
+    """
+    ALTER TABLE signals ADD COLUMN cooldown_anchor_at TEXT;
+    CREATE INDEX ix_signals_anchor ON signals(ticker, cooldown_anchor_at);
+    """,
 ]
 
 TERMINAL_ORDER_STATUSES = frozenset(
@@ -214,6 +221,8 @@ class SignalRow:
     deadline: datetime | None
     status: str
     detail: dict[str, Any]
+    # acceptance time if this filing anchors the issuer cooldown, else None
+    cooldown_anchor_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -387,7 +396,10 @@ class Store:
         """Insert a signal; returns False if one already exists (idempotent)."""
         with self.tx() as c:
             cur = c.execute(
-                """INSERT INTO signals VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                """INSERT INTO signals (accession, ticker, issuer_cik, decided_at,
+                       accepted, reasons, session, not_before, deadline, status,
+                       detail, cooldown_anchor_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(accession) DO NOTHING""",
                 (
                     s.accession,
@@ -401,6 +413,7 @@ class Store:
                     iso(s.deadline),
                     s.status,
                     json.dumps(s.detail, default=str),
+                    iso(s.cooldown_anchor_at),
                 ),
             )
             return cur.rowcount == 1
@@ -439,6 +452,14 @@ class Store:
         rows = self._q(
             """SELECT MAX(decided_at) AS t FROM signals WHERE ticker=? AND accepted=1
                AND status IN ('pending','submitted')""",
+            (ticker,),
+        )
+        return parse_iso(rows[0]["t"]) if rows else None
+
+    def last_cooldown_anchor(self, ticker: str) -> datetime | None:
+        """Acceptance time of the ticker's last qualifying filing (cooldown)."""
+        rows = self._q(
+            "SELECT MAX(cooldown_anchor_at) AS t FROM signals WHERE ticker=?",
             (ticker,),
         )
         return parse_iso(rows[0]["t"]) if rows else None
@@ -846,4 +867,5 @@ def _signal(r: sqlite3.Row) -> SignalRow:
         deadline=parse_iso(r["deadline"]),
         status=r["status"],
         detail=json.loads(r["detail"]) if r["detail"] else {},
+        cooldown_anchor_at=parse_iso(r["cooldown_anchor_at"]),
     )

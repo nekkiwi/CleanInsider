@@ -58,9 +58,12 @@ class FakeMarketData:
 
     def liquid(self, symbol: str, price: float = 50.0, volume: float = 1e6) -> None:
         start = date(2026, 1, 1)
+        # like Alpaca: bars only on weekdays (holidays are ignored by the
+        # session-aligned universe window)
         self.bars[symbol] = [
             DailyBar(start + timedelta(days=i), price, price, price, price, volume)
             for i in range(400)
+            if (start + timedelta(days=i)).weekday() < 5
         ]
         self.quote(symbol, price - 0.02, price + 0.02)
 

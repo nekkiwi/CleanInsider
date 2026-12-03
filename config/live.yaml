@@ -12,27 +12,34 @@ sec:
   max_requests_per_s: 8
 
 strategy:
+  # PRE-REGISTERED forward paper test (docs/PREREGISTRATION.md, frozen
+  # 2026-12-03). Changing ANY value below ends that test; tests/live/
+  # test_prereg_config.py pins them.
   universe:
-    min_price: 10.0                    # last daily close before today
-    min_median_dollar_volume: 5000000  # median close*volume, bars before today
+    min_price: 10.0                    # last RAW daily close before acceptance date
+    min_median_dollar_volume: 5000000  # 20-session median raw close*volume
     adv_lookback_days: 20
-  roles: [CEO, CFO]                    # filer must hold one (empty list = any)
+    min_valid_bars: 15                 # as research DailyPanel.liquidity_before
+    require_prior_session_bar: true
+    dollar_volume_price: close         # spec text; research used VWAP (see README)
+  roles: [CEO, CFO]                    # primary filer's title, shared research regex
   cluster_window_days: 30
-  min_cluster_insiders: 2              # distinct insiders incl. this one; 1 = off
-  min_transaction_value: 0
-  exclude_10b5_1: true
-  entry_mode: immediate                # immediate | next_open
-  allow_extended_hours: false          # immediate entries in pre/post market
-  max_entry_delay_minutes: 30
-  hold_days: 5                         # trading days; exit near close
-  take_profit: 0.05                    # null disables TP
-  stop_loss: -0.05                     # null disables SL
-  cooldown_days: 5                     # trading days per issuer
+  min_cluster_insiders: 1              # no cluster requirement
+  min_transaction_value: 10000         # sum of code-P purchase value per filing
+  exclude_10b5_1: false                # not in the backtest
+  entry_mode: on_detection             # RTH acceptance only, enter on detection
+  last_acceptance_before_close_min: 10 # 09:30-15:49 ET (12:49 on early closes)
+  allow_extended_hours: false
+  max_entry_delay_minutes: 30          # unused by on_detection
+  hold_days: 5                         # trading days after entry; exit near close
+  take_profit: 0.05                    # OCO from the actual average fill price
+  stop_loss: -0.05
+  cooldown_days: 5                     # any qualifying filing blocks, filled or not
 
 risk:
-  per_name_pct: 0.05
+  per_name_pct: 0.10                   # 10% of equity per name (pre-registered)
   max_positions: 10
-  max_gross_exposure: 1.0
+  max_gross_exposure: 1.0              # no leverage
   daily_loss_limit_pct: 0.03
   max_drawdown_pct: 0.15               # persisted kill switch
   max_orders_per_day: 10
@@ -43,7 +50,7 @@ risk:
 
 execution:
   exit_protection: oco_after_fill      # oco_after_fill | bracket | none
-  limit_buffer_bps: 20                 # marketable limit = ask (or fallback) + buffer
+  limit_buffer_bps: 10                 # marketable limit = ask (or fallback) + 10 bps
   max_buffer_bps: 50                   # hard cap, never widened
   max_spread_pct: 0.02
   max_quote_age_s: 30                  # IEX quote freshness
@@ -51,6 +58,7 @@ execution:
   max_bar_age_s: 180                   # fallback: latest IEX minute bar
   quote_wait_s: 120                    # give up if no usable price by then
   cancel_unfilled_after_min: 10
+  cancel_anchor: acceptance           # cancel at EDGAR acceptance + 10 min
   exit_minutes_before_close: 10        # calendar-aware (13:00 half days)
   reconcile_interval_min: 5
   order_sync_interval_s: 15

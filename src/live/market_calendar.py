@@ -87,6 +87,13 @@ class MarketCalendar:
         window = self._cal.sessions_window(pd.Timestamp(base), n + 1)
         return window[-1].date()
 
+    def sessions_before(self, d: date, n: int) -> list[date]:
+        """The last ``n`` sessions strictly before ``d`` (oldest first)."""
+        if n <= 0:
+            return []
+        last = self.previous_trading_day(d)
+        return [s.date() for s in self._cal.sessions_window(pd.Timestamp(last), -n)]
+
     def trading_days_between(self, a: date, b: date) -> int:
         """Number of sessions in (a, b]; 0 if b <= a."""
         if b <= a:

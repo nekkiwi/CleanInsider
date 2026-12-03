@@ -15,7 +15,7 @@ from src.live.config import (
 )
 from src.live.market_calendar import MarketCalendar
 from src.live.risk import CircuitBreaker, RiskManager
-from src.live.store import Store
+from src.live.store import MIGRATIONS, Store
 from tests.live.fakes import FakeClock, RecordingNotifier, et
 
 CAL = MarketCalendar(start=date(2025, 1, 1), end=date(2027, 12, 31))
@@ -107,12 +107,12 @@ def test_session_windows():
 def test_store_migrations_idempotent_and_wal(tmp_path):
     db = tmp_path / "s.db"
     s = Store(db)
-    assert s.schema_version == 2
+    assert s.schema_version == len(MIGRATIONS)
     assert s._q("PRAGMA journal_mode")[0][0] == "wal"
     s.kv_set("k", "v")
     s.close()
     s2 = Store(db)
-    assert s2.schema_version == 2 and s2.kv_get("k") == "v"
+    assert s2.schema_version == len(MIGRATIONS) and s2.kv_get("k") == "v"
 
 
 def test_store_migrates_v1_db_in_place(tmp_path, monkeypatch):
@@ -128,7 +128,7 @@ def test_store_migrates_v1_db_in_place(tmp_path, monkeypatch):
     s.close()
     monkeypatch.setattr(store_mod, "MIGRATIONS", full)
     s2 = Store(db)
-    assert s2.schema_version == 2 and s2.kv_get("k") == "v"
+    assert s2.schema_version == len(MIGRATIONS) and s2.kv_get("k") == "v"
     assert s2.high_water() is None
 
 

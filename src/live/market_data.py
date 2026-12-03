@@ -14,7 +14,7 @@ import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from typing import Optional, Protocol
+from typing import Optional, Protocol, Sequence
 
 from src.live.broker import BrokerUnavailable
 from src.live.market_calendar import ET
@@ -24,12 +24,15 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class DailyBar:
+    """RAW (as-traded, unadjusted) daily bar; ``vwap`` None if unknown."""
+
     day: date
     open: float
     high: float
     low: float
     close: float
     volume: float
+    vwap: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -66,6 +69,19 @@ class MinuteBar:
 
 
 @dataclass(frozen=True)
+class IntradayBar:
+    """Historical 1-minute bar; ``ts`` is the bar START (Alpaca convention)."""
+
+    ts: datetime
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+    vwap: Optional[float] = None
+
+
+@dataclass(frozen=True)
 class LiveSnapshot:
     quote: Optional[Quote]
     trade: Optional[Trade]
@@ -87,12 +103,46 @@ class MarketData(Protocol):
         """Latest IEX quote / trade / minute bar (any may be None)."""
 
 
-def universe_stats(bars: list[DailyBar], lookback: int) -> Optional[UniverseStats]:
-    """Median close*volume over the last ``lookback`` bars + last close."""
-    window = [b for b in bars if b.close > 0 and b.volume >= 0][-lookback:]
+def _dollar_volume(b: DailyBar, price: str) -> float:
+    px = b.vwap if price == "vwap" and b.vwap is not None and b.vwap > 0 else b.close
+    return px * b.volume
+
+
+def universe_stats(
+    bars: list[DailyBar],
+    lookback: int,
+    *,
+    sessions: Optional[Sequence[date]] = None,
+    min_valid: int = 1,
+    require_last: bool = False,
+    price: str = "close",
+) -> Optional[UniverseStats]:
+    """Last close + median daily $-volume.
+
+    Without ``sessions``: the last ``lookback`` usable bars. With ``sessions``
+    (the exchange sessions of the window, oldest first, as research
+    ``DailyPanel.liquidity_before``): only bars dated on those sessions count,
+    at least ``min_valid`` of them must exist, and with ``require_last`` the
+    last session must have a bar (its close is the "last close"); otherwise
+    None (= not in the universe).
+    """
+    usable = sorted(
+        (b for b in bars if b.close > 0 and b.volume >= 0), key=lambda b: b.day
+    )
+    if sessions is not None:
+        days = set(sessions)
+        window = [b for b in usable if b.day in days]
+        if len(window) < min_valid:
+            return None
+        if require_last and (not sessions or window[-1].day != max(sessions)):
+            return None
+    else:
+        window = usable[-lookback:]
+        if len(window) < min_valid:
+            return None
     if not window:
         return None
-    dv = [b.close * b.volume for b in window]
+    dv = [_dollar_volume(b, price) for b in window]
     return UniverseStats(window[-1].close, float(statistics.median(dv)), len(window))
 
 
@@ -137,7 +187,10 @@ class AlpacaMarketData:
             timeframe=TimeFrame.Day,
             start=start,
             end=end,
-            adjustment=Adjustment.SPLIT,
+            # RAW = as traded, like the research bar store (data/bars/daily_raw):
+            # "last close >= $10" is a raw-price rule; split-adjusted history
+            # would rescale pre-split closes and volumes.
+            adjustment=Adjustment.RAW,
             feed=DataFeed.SIP,  # >15 min old -> allowed on the free plan
         )
         barset = self._guard("daily_bars", self._client.get_stock_bars, req)
@@ -150,6 +203,7 @@ class AlpacaMarketData:
                 low=float(b.low),
                 close=float(b.close),
                 volume=float(b.volume),
+                vwap=float(b.vwap) if getattr(b, "vwap", None) else None,
             )
             for b in data.get(symbol, [])
             if b.timestamp.astimezone(ET).date() < before
@@ -159,6 +213,39 @@ class AlpacaMarketData:
             while len(self._cache) > self._cache_size:
                 self._cache.popitem(last=False)
         return out
+
+    def minute_bars(
+        self, symbol: str, start: datetime, end: datetime
+    ) -> list[IntradayBar]:
+        """Historical 1-min RAW SIP bars starting in [start, end). SIP is fine
+        on the free plan for data older than ~15 minutes (monitoring only)."""
+        from alpaca.data.enums import Adjustment, DataFeed
+        from alpaca.data.requests import StockBarsRequest
+        from alpaca.data.timeframe import TimeFrame
+
+        req = StockBarsRequest(
+            symbol_or_symbols=symbol,
+            timeframe=TimeFrame.Minute,
+            start=start,
+            end=end,
+            adjustment=Adjustment.RAW,
+            feed=DataFeed.SIP,
+        )
+        barset = self._guard("minute_bars", self._client.get_stock_bars, req)
+        data = getattr(barset, "data", {}) or {}
+        return [
+            IntradayBar(
+                ts=b.timestamp,
+                open=float(b.open),
+                high=float(b.high),
+                low=float(b.low),
+                close=float(b.close),
+                volume=float(b.volume),
+                vwap=float(b.vwap) if getattr(b, "vwap", None) else None,
+            )
+            for b in data.get(symbol, [])
+            if start <= b.timestamp < end
+        ]
 
     def live_snapshot(self, symbol: str) -> LiveSnapshot:
         from alpaca.data.enums import DataFeed

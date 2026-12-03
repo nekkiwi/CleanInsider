@@ -45,9 +45,19 @@ class SecConfig(_Strict):
 
 
 class UniverseConfig(_Strict):
+    # Both computed from RAW (unadjusted) daily bars dated strictly before the
+    # filing's acceptance date, over the last ``adv_lookback_days`` exchange
+    # sessions (calendar-aligned, as in research ``DailyPanel.liquidity_before``).
     min_price: float = Field(10.0, ge=0)
     min_median_dollar_volume: float = Field(5_000_000.0, ge=0)
     adv_lookback_days: int = Field(20, ge=1, le=252)
+    # sessions in the window that must have a bar (research: 15 of 20)
+    min_valid_bars: int = Field(15, ge=1)
+    # last close must come from the session right before the acceptance date
+    require_prior_session_bar: bool = True
+    # daily $-volume = volume x close (pre-registration text) or x VWAP (what
+    # the research build used; falls back to close when VWAP is missing)
+    dollar_volume_price: Literal["close", "vwap"] = "close"
 
 
 class StrategyConfig(_Strict):
@@ -61,17 +71,30 @@ class StrategyConfig(_Strict):
     # Distinct insiders buying the same issuer inside the window, point-in-time,
     # INCLUDING the current filer. 1 disables the cluster rule.
     min_cluster_insiders: int = Field(2, ge=1)
+    # Total open-market purchase value of the filing (sum of code-P rows).
     min_transaction_value: float = Field(0.0, ge=0)
     exclude_10b5_1: bool = True
-    entry_mode: Literal["immediate", "next_open"] = "immediate"
+    # immediate: enter now if tradable, else at the next open;
+    # next_open: always the next regular open;
+    # on_detection (pre-registered): only filings ACCEPTED inside the regular
+    #   session window (open .. close - last_acceptance_before_close_min) are
+    #   traded, immediately, until acceptance + execution.cancel_unfilled_after_min.
+    entry_mode: Literal["immediate", "next_open", "on_detection"] = "immediate"
     allow_extended_hours: bool = False
+    # on_detection: acceptance must be strictly before close minus this many
+    # minutes (10 -> 15:49:59 ET is the last tradable acceptance; 12:49:59 on
+    # early-close days).
+    last_acceptance_before_close_min: int = Field(10, ge=0, le=120)
     # An "immediate" signal older than this (acceptance -> processing) is
     # skipped, e.g. filings caught up after a restart.
     max_entry_delay_minutes: float = Field(30.0, gt=0)
     hold_days: int = Field(5, ge=1)
     take_profit: Optional[float] = Field(0.05, gt=0)
     stop_loss: Optional[float] = Field(-0.05, lt=0)
-    cooldown_days: int = Field(5, ge=0)  # trading days per issuer
+    # Trading days per ticker. Anchored on the last QUALIFYING filing (passed
+    # every rule filter, any session, filled or not, itself not in cooldown),
+    # exactly like research ``dedupe_trading_days``.
+    cooldown_days: int = Field(5, ge=0)
 
     @model_validator(mode="after")
     def _tp_sl_pair(self) -> "StrategyConfig":
@@ -110,6 +133,8 @@ class ExecutionConfig(_Strict):
     # Give up on a signal if no usable price appears within this window.
     quote_wait_s: float = Field(120.0, ge=0)
     cancel_unfilled_after_min: float = Field(10.0, gt=0)
+    # the cancel clock starts at EDGAR acceptance (pre-registered) or at submit
+    cancel_anchor: Literal["acceptance", "submission"] = "submission"
     exit_minutes_before_close: int = Field(10, ge=1, le=120)
     reconcile_interval_min: float = Field(5.0, gt=0)
     order_sync_interval_s: float = Field(15.0, gt=0)

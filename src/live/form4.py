@@ -42,6 +42,8 @@ _NUMBER_JUNK_RE = re.compile(r"[,\s$]")
 _WS_RE = re.compile(r"\s+")
 _TRUE_STRINGS = frozenset({"1", "true", "yes", "y", "t"})
 _MISSING_TICKERS = frozenset({"", "NONE", "N/A", "NA", "NULL", "-"})
+_TICKER_SPLIT_RE = re.compile(r"[,;/\s]+")
+_DASH_CLASS_RE = re.compile(r"[A-Z]{1,6}-[A-Z]{1,2}")
 
 
 class Form4ParseError(ValueError):
@@ -80,7 +82,9 @@ class Form4Transaction:
 
     @property
     def is_open_market_purchase(self) -> bool:
-        return self.code == "P" and self.acquired_disposed == "A"
+        # Transaction code P alone, like OpenInsider/research: filers sometimes
+        # mis-tick the A/D box on a purchase (source-parity sample: 1 of 150).
+        return self.code == "P"
 
 
 @dataclass(frozen=True)
@@ -99,12 +103,14 @@ class Form4Filing:
     remarks: str = ""
 
     def purchases(self) -> tuple[Form4Transaction, ...]:
-        """Non-derivative open-market purchases (code ``P``, acquired ``A``)."""
+        """Non-derivative open-market purchases (transaction code ``P``)."""
         return tuple(t for t in self.transactions if t.is_open_market_purchase)
 
     @property
     def purchase_value(self) -> float | None:
-        """Sum of purchase dollar values; ``None`` if no purchase has a value."""
+        """Total open-market purchase value of the filing: sum of shares x price
+        over its code-P rows (= OpenInsider's per-filing "Value" used by
+        research); ``None`` if no purchase has a value."""
         values = [v for v in (t.value for t in self.purchases()) if v is not None]
         return sum(values) if values else None
 
@@ -178,8 +184,18 @@ def _to_date(raw: str) -> date | None:
 
 
 def _normalize_ticker(raw: str) -> str:
+    """Upper-case symbol; multi-class lists ("GEF, GEF-B", "HEI, HEI.A") keep
+    the FIRST symbol (what OpenInsider / research used); a dash class suffix
+    becomes the dot form Alpaca uses ("BRK-B" -> "BRK.B")."""
     ticker = (raw or "").strip().upper()
-    return "" if ticker in _MISSING_TICKERS else ticker
+    if ticker in _MISSING_TICKERS:
+        return ""
+    first = next((t for t in _TICKER_SPLIT_RE.split(ticker) if t), "")
+    if first in _MISSING_TICKERS:
+        return ""
+    if _DASH_CLASS_RE.fullmatch(first):
+        first = first.replace("-", ".")
+    return first
 
 
 def _to_eastern(dt: datetime | None) -> datetime | None:
