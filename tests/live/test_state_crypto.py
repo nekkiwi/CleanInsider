@@ -304,3 +304,24 @@ def test_seal_logs_and_decrypt_cli(tmp_path, monkeypatch, capsys):
         assert "logs/live.jsonl" in tar.getnames()
     monkeypatch.setenv(KEY_ENV, generate_key())
     assert run_live.cmd_decrypt(LiveConfig(), dargs) == 1
+
+
+# --------------------------------------------------------------------------- #
+# watchdog inspection of the public snapshot
+# --------------------------------------------------------------------------- #
+def test_inspect_remote_state(origin, tmp_path):
+    from src.live.state_sync import inspect_remote_state
+
+    cfg = StateSyncConfig(
+        backend="git", git_branch=BRANCH, repo_dir=clone(origin, tmp_path / "wd")
+    )
+    assert inspect_remote_state(cfg, env={}) == "absent"
+    _push_state(origin, tmp_path / "p1", None)
+    assert inspect_remote_state(cfg, env={}) == "plaintext"
+    key = generate_key()
+    _push_state(origin, tmp_path / "p2", key)
+    assert inspect_remote_state(cfg, env={KEY_ENV: key}) == "encrypted"
+    assert inspect_remote_state(cfg, env={}) == "key_missing"
+    assert inspect_remote_state(cfg, env={KEY_ENV: generate_key()}) == "key_mismatch"
+    bad = cfg.model_copy(update={"repo_dir": tmp_path / "nope"})
+    assert inspect_remote_state(bad, env={}).startswith("error")

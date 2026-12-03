@@ -11,6 +11,9 @@ name: Live daemon coverage watchdog
 #   06:00-20:00 ET = 10:00-24:00 UTC (EDT) / 11:00-01:00 UTC (EST)
 # Exit 1 = coverage gap (lease missing or expired > 10 min) or unreadable
 # control plane; --alert sends a CRITICAL ntfy alert and the job fails.
+# --check-state also verifies the PUBLIC live-state snapshot is encrypted and
+# opens with the STATE_ENCRYPTION_KEY secret (plaintext / missing or wrong key
+# -> alert before the next daemon session refuses to start).
 on:
   schedule:
     - cron: '*/30 10-23 * * 1-5'
@@ -55,6 +58,7 @@ jobs:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           NTFY_SERVER: ${{ secrets.NTFY_SERVER }}
           NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
           STATE_SYNC_BACKEND: git
           PAPER_MODE: 'true'
-        run: python scripts/control_watchdog.py --config config/live.yaml --alert
+        run: python scripts/control_watchdog.py --config config/live.yaml --alert --check-state

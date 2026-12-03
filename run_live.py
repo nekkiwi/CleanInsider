@@ -33,7 +33,7 @@ from src.live.control import (
     request_flatten,
     reset_kill,
 )
-from src.live.logging_setup import setup_logging
+from src.live.logging_setup import gh_add_mask, is_public_console, setup_logging
 from src.live.market_calendar import ET, MarketCalendar, SystemClock
 from src.live.notify import (
     RateLimitedNotifier,
@@ -455,7 +455,18 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     _load_env()
     cfg = load_config(Path(args.config))
-    setup_logging(cfg.storage.log_dir, console=args.cmd == "run")
+    public = is_public_console()
+    if public:
+        # Public GitHub Actions log: repo secrets are masked by GitHub already;
+        # also mask values that may be set outside secrets (YAML UA, server).
+        for value in (
+            cfg.sec.user_agent,
+            os.environ.get("SEC_USER_AGENT"),
+            os.environ.get("NTFY_SERVER"),
+            os.environ.get("NTFY_TOPIC"),
+        ):
+            gh_add_mask(value)
+    setup_logging(cfg.storage.log_dir, console=args.cmd == "run", public=public)
     handlers = {
         "run": cmd_run,
         "status": cmd_status,

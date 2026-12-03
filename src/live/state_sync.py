@@ -538,3 +538,42 @@ def resolve_backend(
             f"unknown state sync backend {backend!r} (expected 'none' or 'git')"
         )
     return backend
+
+
+STATE_OK = ("absent", "encrypted")
+
+
+def inspect_remote_state(
+    cfg: "StateSyncConfig",
+    env: Mapping[str, str] | None = None,
+    runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+) -> str:
+    """Watchdog check of the PUBLIC snapshot (read-only, no restore).
+
+    Returns ``absent`` (no branch yet), ``encrypted`` (sealed and, if a key
+    is configured, it decrypts), ``plaintext`` (readable by anyone),
+    ``key_missing`` (sealed but no key here), ``key_mismatch`` (the configured
+    key cannot open it -- the next daemon session would refuse to start) or
+    ``error: <type>``.
+    """
+    git = _GitRepo(Path(cfg.repo_dir), runner, StateSyncError)
+    try:
+        sha = git.fetch_branch(cfg.git_remote, cfg.git_branch)
+        if sha is None:
+            return "absent"
+        blob = git.read_blob(sha, "live.db")
+    except StateSyncError as e:
+        return f"error: {type(e).__name__}"
+    if not is_encrypted(blob):
+        return "plaintext"
+    try:
+        cipher = cipher_from_env(env)
+    except StateCryptoError:
+        return "key_mismatch"
+    if cipher is None:
+        return "key_missing"
+    try:
+        cipher.decrypt(blob)
+    except StateCryptoError:
+        return "key_mismatch"
+    return "encrypted"

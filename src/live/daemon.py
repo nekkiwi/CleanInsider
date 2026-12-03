@@ -34,6 +34,7 @@ from src.live.control import (
 )
 from src.live.edgar_feed import FetchResult
 from src.live.execution import ExecutionEngine
+from src.live.logging_setup import STATUS_LOGGER
 from src.live.market_calendar import ET, Clock, MarketCalendar, to_et
 from src.live.market_data import MarketData
 from src.live.notify import Alert, Notifier, Severity, alert_daily_summary, alert_error
@@ -59,6 +60,10 @@ from src.live.store import EventRow, SignalRow, Store
 from src.live.sweep import CashSweeper
 
 log = logging.getLogger(__name__)
+# Coarse status for the (public) console: counts and flags ONLY, never
+# amounts, symbols or prices (see src/live/logging_setup.py).
+status_log = logging.getLogger(STATUS_LOGGER)
+STATUS_INTERVAL_S = 900.0
 
 LEASE_RETRY_S = 10.0
 MAX_DECIDE_RETRIES = 3
@@ -254,6 +259,7 @@ class LiveDaemon:
                 )
             )
         mode = "PAPER" if self.cfg.paper else "LIVE"
+        status_log.info("daemon started (%s)", mode)
         self.notifier.send(
             Alert(
                 f"Daemon started ({mode})",
@@ -282,6 +288,7 @@ class LiveDaemon:
             except ControlError as e:
                 log.error("lease release failed", extra={"error": str(e)})
         log.info("daemon stopped")
+        status_log.info("daemon stopped")
 
     # ------------------------------------------------------------------ #
     # control plane
@@ -431,6 +438,8 @@ class LiveDaemon:
                     "daemon", now, "active" if in_poll_window else "idle"
                 ),
             )
+        if self._due("status", STATUS_INTERVAL_S, now):
+            self._guard("status", lambda: self._status_line(now, in_poll_window))
         if self._due("control", self.cfg.state_sync.control_poll_s, now):
             self._guard("control", self._control_sync)
             if self._stop:
@@ -459,6 +468,22 @@ class LiveDaemon:
         if self._due("state_push", self.cfg.state_sync.push_interval_min * 60, now):
             self._push_state("periodic")
         return 1.0 if (in_poll_window or market_active) else sched.idle_sleep_s
+
+    def _status_line(self, now: datetime, in_poll_window: bool) -> None:
+        """Public heartbeat: counts and flags only."""
+        start = datetime.combine(to_et(now).date(), datetime.min.time(), ET)
+        sigs = self.store.signals_between(start, start + timedelta(days=1))
+        status_log.info(
+            "heartbeat %s: positions=%d open_orders=%d signals_today=%d "
+            "accepted_today=%d kill_switch=%s breaker=%s",
+            "active" if in_poll_window else "idle",
+            len(self.store.active_positions()),
+            len(self.store.open_orders()),
+            len(sigs),
+            sum(1 for x in sigs if x.accepted),
+            "on" if self.store.kill_switch().active else "off",
+            "open" if self.risk.breaker.is_open() else "closed",
+        )
 
     def _day_done(self) -> bool:
         now = self.clock.now()

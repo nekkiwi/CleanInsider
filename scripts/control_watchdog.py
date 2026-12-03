@@ -10,8 +10,14 @@ minutes, nobody is watching filings or managing positions: exit 1 and, with
 
 A lease released cleanly (session handoff) within the grace period is not a gap.
 
-Always prints one JSON status line. Exit 0 = covered / outside window, 1 = gap
-or the control plane could not be read.
+``--check-state`` also inspects the PUBLIC ``live-state`` snapshot: it must be
+encrypted and, when ``STATE_ENCRYPTION_KEY`` is set, open with that key (a
+mismatch means the next daemon session would refuse to start).
+
+Always prints one JSON status line (control-plane fields only: lease holder
+id, timestamps, kill flag). Exit 0 = covered / outside window, 1 = gap, the
+control plane could not be read, or (``--check-state``) the snapshot is
+plaintext / cannot be opened.
 
     python scripts/control_watchdog.py --config config/live.yaml --alert
 """
@@ -109,6 +115,24 @@ def check_coverage(
     return status
 
 
+def check_state(config_path: str | Path, status: dict[str, Any]) -> dict[str, Any]:
+    """Add ``state_snapshot``; an unsafe snapshot fails the check."""
+    from src.live.state_sync import STATE_OK, inspect_remote_state
+
+    cfg = load_config(config_path)
+    state = inspect_remote_state(cfg.state_sync)
+    status["state_snapshot"] = state
+    if state not in STATE_OK and status["ok"]:
+        status.update(
+            ok=False,
+            status="state_unsafe",
+            detail=f"live-state snapshot check: {state}",
+        )
+    elif state not in STATE_OK:
+        status["detail"] = f"{status['detail']}; live-state snapshot: {state}"
+    return status
+
+
 def _send_alert(status: dict[str, Any]) -> None:
     """Best effort: alerting failures must not change the exit code."""
     try:
@@ -121,6 +145,14 @@ def _send_alert(status: dict[str, Any]) -> None:
                 f"(holder={status['lease_holder']}, "
                 f"expires_at={status['lease_expires_at']}, now={status['now']}). "
                 "Filings are not being processed and exits are not managed."
+            )
+        elif status["status"] == "state_unsafe":
+            title = "live-state snapshot unsafe"
+            body = (
+                f"{status['detail']}. plaintext = readable by anyone (rotate "
+                "the paper keys, push an encrypted snapshot); key_missing / "
+                "key_mismatch = the next daemon session will refuse to start "
+                "(check the STATE_ENCRYPTION_KEY secret)."
             )
         else:
             title = "Control plane unreadable"
@@ -152,6 +184,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--alert", action="store_true", help="On failure, send a CRITICAL alert"
     )
+    p.add_argument(
+        "--check-state",
+        action="store_true",
+        help="also verify the live-state snapshot is encrypted (and opens)",
+    )
     return p
 
 
@@ -164,6 +201,8 @@ def main(
     status = check_coverage(
         args.config, now=now, grace_min=args.grace_min, calendar=calendar
     )
+    if args.check_state:
+        status = check_state(args.config, status)
     print(json.dumps(status, default=str))
     if not status["ok"] and args.alert:
         _send_alert(status)
