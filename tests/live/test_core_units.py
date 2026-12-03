@@ -107,12 +107,29 @@ def test_session_windows():
 def test_store_migrations_idempotent_and_wal(tmp_path):
     db = tmp_path / "s.db"
     s = Store(db)
-    assert s.schema_version == 1
+    assert s.schema_version == 2
     assert s._q("PRAGMA journal_mode")[0][0] == "wal"
     s.kv_set("k", "v")
     s.close()
     s2 = Store(db)
-    assert s2.schema_version == 1 and s2.kv_get("k") == "v"
+    assert s2.schema_version == 2 and s2.kv_get("k") == "v"
+
+
+def test_store_migrates_v1_db_in_place(tmp_path, monkeypatch):
+    """A state DB written by the v1 schema (live-state branch) upgrades."""
+    import src.live.store as store_mod
+
+    db = tmp_path / "s.db"
+    full = list(store_mod.MIGRATIONS)
+    monkeypatch.setattr(store_mod, "MIGRATIONS", full[:1])
+    s = Store(db)
+    assert s.schema_version == 1
+    s.kv_set("k", "v")
+    s.close()
+    monkeypatch.setattr(store_mod, "MIGRATIONS", full)
+    s2 = Store(db)
+    assert s2.schema_version == 2 and s2.kv_get("k") == "v"
+    assert s2.high_water() is None
 
 
 def test_order_intent_idempotent(tmp_path):

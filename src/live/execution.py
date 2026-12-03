@@ -20,8 +20,11 @@ from datetime import datetime, timedelta
 from typing import Literal, Optional
 
 from src.live.broker import (
+    Account,
     Broker,
     BrokerError,
+    BrokerOrder,
+    BrokerPosition,
     BrokerRejected,
     BrokerUnavailable,
     OrderRequest,
@@ -36,7 +39,8 @@ from src.live.store import SignalRow, Store
 log = logging.getLogger(__name__)
 
 COID_PREFIX = "ci2"
-ENTRY_RETRY_INTERVAL_S = 5.0
+ENTRY_RETRY_BASE_S = 5.0
+ENTRY_RETRY_MAX_S = 60.0
 # explicit letters: "exit" and "entry" share a first letter
 PURPOSE_LETTER = {"entry": "e", "protect": "p", "exit": "x", "flatten": "f"}
 
@@ -129,6 +133,15 @@ def size_order(
     return int(math.floor(budget / limit_price))
 
 
+@dataclass
+class BrokerView:
+    """One pass's snapshot of broker state, shared across signals."""
+
+    account: Account
+    positions: list[BrokerPosition]
+    open_orders: list[BrokerOrder]
+
+
 EntryOutcome = Literal[
     "submitted", "duplicate", "deferred", "skipped", "blocked", "error"
 ]
@@ -154,31 +167,57 @@ class ExecutionEngine:
         self.cfg = cfg
         self.notifier = notifier
         self.clock = clock
-        self._last_try: dict[str, datetime] = {}
+        # accession -> (failed attempts, last attempt time)
+        self._retry: dict[str, tuple[int, datetime]] = {}
 
     # ------------------------------------------------------------------ #
     def process_pending(self) -> dict[str, EntryOutcome]:
-        """Try every pending signal whose window is open."""
+        """Try every pending signal whose window is open.
+
+        Broker account/positions/open-orders are read ONCE per pass (lazily,
+        only if some signal is due) and shared; each signal retries with its
+        own exponential backoff; the whole pass pauses while rate limited.
+        """
         now = self.clock.now()
         out: dict[str, EntryOutcome] = {}
+        if self.risk.rate_limited():
+            return out
+        view: Optional[BrokerView] = None
         for sig in self.store.pending_signals():
             if sig.deadline is not None and now > sig.deadline:
                 self.store.set_signal_status(sig.accession, "expired", "deadline")
                 log.info("signal expired", extra={"accession": sig.accession})
+                self._retry.pop(sig.accession, None)
                 out[sig.accession] = "skipped"
                 continue
             if sig.not_before is not None and now < sig.not_before:
                 continue
             if not self._session_ok(sig, now):
                 continue
-            last = self._last_try.get(sig.accession)
-            if (
-                last is not None
-                and (now - last).total_seconds() < ENTRY_RETRY_INTERVAL_S
+            n, last = self._retry.get(sig.accession, (0, None))
+            if last is not None and (now - last).total_seconds() < min(
+                ENTRY_RETRY_BASE_S * 2 ** max(n - 1, 0), ENTRY_RETRY_MAX_S
             ):
-                continue  # throttle retries of deferred signals (API rate limits)
-            self._last_try[sig.accession] = now
-            out[sig.accession] = self.submit_entry(sig)
+                continue  # per-signal exponential backoff
+            if view is None:
+                try:
+                    view = BrokerView(
+                        self.broker.get_account(),
+                        self.broker.list_positions(),
+                        self.broker.list_open_orders(),
+                    )
+                    self.risk.record_api_success()
+                except BrokerError as e:
+                    self.risk.record_api_error(f"pre-entry reads: {e}", e)
+                    return out
+            res = self.submit_entry(sig, view)
+            out[sig.accession] = res
+            if res in ("deferred", "error"):
+                self._retry[sig.accession] = (n + 1, now)
+            else:
+                self._retry.pop(sig.accession, None)
+            if self.risk.rate_limited():
+                break
         return out
 
     def _session_ok(self, sig: SignalRow, now: datetime) -> bool:
@@ -191,7 +230,9 @@ class ExecutionEngine:
         )
 
     # ------------------------------------------------------------------ #
-    def submit_entry(self, sig: SignalRow) -> EntryOutcome:
+    def submit_entry(
+        self, sig: SignalRow, view: Optional["BrokerView"] = None
+    ) -> EntryOutcome:
         now = self.clock.now()
         coid = client_order_id(sig.accession, "entry")
         symbol = sig.ticker
@@ -224,13 +265,17 @@ class ExecutionEngine:
                 )
                 self.store.set_signal_status(sig.accession, "submitted")
                 return "duplicate"
-            account = self.broker.get_account()
-            positions = self.broker.list_positions()
-            open_orders = self.broker.list_open_orders()
+            if view is None:
+                view = BrokerView(
+                    self.broker.get_account(),
+                    self.broker.list_positions(),
+                    self.broker.list_open_orders(),
+                )
             self.risk.record_api_success()
         except BrokerError as e:
-            self.risk.record_api_error(f"pre-entry reads: {e}")
+            self.risk.record_api_error(f"pre-entry reads: {e}", e)
             return "error"
+        account, positions, open_orders = view.account, view.positions, view.open_orders
 
         # (4) broker-side duplicates by symbol
         if any(p.symbol == symbol for p in positions) or any(
@@ -242,7 +287,7 @@ class ExecutionEngine:
         try:
             snap = self.md.live_snapshot(symbol)
         except BrokerError as e:
-            self.risk.record_api_error(f"snapshot {symbol}: {e}")
+            self.risk.record_api_error(f"snapshot {symbol}: {e}", e)
             return "error"
         ex = self.cfg.execution
         price = resolve_entry_price(
@@ -350,9 +395,10 @@ class ExecutionEngine:
             # Outcome unknown: leave for sync_orders to resolve by client id.
             self.store.update_order(coid, now, status="unknown", error=str(e)[:500])
             self.store.set_signal_status(sig.accession, "submitted")
-            self.risk.record_api_error(f"submit {symbol}: {e}")
+            self.risk.record_api_error(f"submit {symbol}: {e}", e)
             return "error"
         self.risk.record_api_success()
+        view.open_orders.append(order)  # later signals in this pass see it
         tp_leg = sl_leg = None
         for leg in order.legs:
             if leg.type in ("stop", "stop_limit"):
@@ -402,7 +448,7 @@ class ExecutionEngine:
                 self.broker.cancel_order(o.broker_order_id)
                 self.risk.record_api_success()
             except BrokerError as e:
-                self.risk.record_api_error(f"cancel {o.symbol}: {e}")
+                self.risk.record_api_error(f"cancel {o.symbol}: {e}", e)
                 continue
             self.store.update_order(o.client_order_id, now, status="pending_cancel")
             n += 1

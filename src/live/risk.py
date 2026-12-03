@@ -9,9 +9,9 @@ from __future__ import annotations
 import logging
 from collections import deque
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
-from src.live.broker import Account
+from src.live.broker import Account, BrokerRateLimited
 from src.live.config import RiskConfig
 from src.live.market_calendar import ET, Clock
 from src.live.notify import Alert, Notifier, Severity, alert_kill_switch
@@ -80,9 +80,27 @@ class RiskManager:
             clock,
         )
         self._daily_loss_day: date | None = None
+        self._rate_limited_until: datetime | None = None
+
+    def rate_limited(self) -> bool:
+        return (
+            self._rate_limited_until is not None
+            and self.clock.now() < self._rate_limited_until
+        )
 
     # -- API health ------------------------------------------------------- #
-    def record_api_error(self, context: str) -> None:
+    def record_api_error(self, context: str, exc: BaseException | None = None) -> None:
+        """Count a failure toward the breaker. HTTP 429 is NOT a health failure:
+        it only pauses broker calls for Retry-After (see ``rate_limited``)."""
+        if isinstance(exc, BrokerRateLimited):
+            until = self.clock.now() + timedelta(seconds=exc.retry_after_s)
+            if self._rate_limited_until is None or until > self._rate_limited_until:
+                self._rate_limited_until = until
+            log.warning(
+                "rate limited",
+                extra={"context": context, "retry_after_s": exc.retry_after_s},
+            )
+            return
         log.error("api error", extra={"context": context})
         if self.breaker.record_error():
             self.notifier.send(
@@ -179,6 +197,15 @@ class RiskManager:
         else:
             if self._daily_loss_breached(account):
                 reasons.append("daily_loss_limit")
+            # drawdown from the live account, not only the 5-min equity sample
+            hw = max(self.store.high_water() or 0.0, account.equity)
+            dd = (hw - account.equity) / hw if hw > 0 else 0.0
+            if dd >= self.cfg.max_drawdown_pct:
+                reasons.append("drawdown")
+                self.trip_kill_switch(
+                    f"drawdown {dd:.2%} >= {self.cfg.max_drawdown_pct:.2%} "
+                    f"(pre-trade; high-water {hw:,.2f}, equity {account.equity:,.2f})"
+                )
             if notional > account.equity * self.cfg.per_name_pct * 1.0001:
                 reasons.append("per_name_cap")
             if (

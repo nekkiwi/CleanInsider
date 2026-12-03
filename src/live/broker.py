@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal, Optional, Protocol
 
 log = logging.getLogger(__name__)
@@ -47,6 +47,27 @@ class BrokerRejected(BrokerError):
 
 class BrokerUnavailable(BrokerError):
     """Transport error / 5xx / 429: outcome unknown, reconcile before retry."""
+
+
+class BrokerRateLimited(BrokerUnavailable):
+    """HTTP 429. Not a health failure: back off for ``retry_after_s``."""
+
+    def __init__(self, msg: str, retry_after_s: float = 10.0) -> None:
+        super().__init__(msg)
+        self.retry_after_s = retry_after_s
+
+
+def _retry_after(exc: object, default: float = 10.0) -> float:
+    for holder in (getattr(exc, "response", None), getattr(exc, "_http_error", None)):
+        resp = getattr(holder, "response", holder)
+        headers = getattr(resp, "headers", None) or {}
+        try:
+            v = headers.get("Retry-After")
+            if v is not None:
+                return max(1.0, min(float(v), 120.0))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    return default
 
 
 class OrderNotFound(BrokerError):
@@ -205,6 +226,8 @@ class AlpacaBroker:
             code = getattr(e, "status_code", None)
             if code == 404:
                 raise OrderNotFound(f"{what}: not found") from e
+            if code is not None and int(code) == 429:
+                raise BrokerRateLimited(f"{what}: HTTP 429", _retry_after(e)) from e
             if code is not None and 400 <= int(code) < 500 and int(code) != 429:
                 raise BrokerRejected(f"{what}: HTTP {code}: {e}") from e
             raise BrokerUnavailable(f"{what}: HTTP {code}: {e}") from e
@@ -246,17 +269,51 @@ class AlpacaBroker:
             for o in self._call("list_open_orders", self._client.get_orders, req)
         ]
 
-    def list_orders_since(self, after: datetime) -> list[BrokerOrder]:
+    def list_orders_since(
+        self, after: datetime, page_size: int = 500, max_pages: int = 50
+    ) -> list[BrokerOrder]:
+        """All orders submitted after ``after``, paging newest -> oldest.
+
+        Alpaca caps a page at 500; we walk back with ``until`` = the oldest
+        ``created_at`` seen and dedupe by id (boundary timestamps repeat).
+        """
+        from alpaca.common.enums import Sort
         from alpaca.trading.enums import QueryOrderStatus
         from alpaca.trading.requests import GetOrdersRequest
 
-        req = GetOrdersRequest(
-            status=QueryOrderStatus.ALL, after=after, limit=500, nested=True
-        )
-        return [
-            order_from_alpaca(o)
-            for o in self._call("list_orders_since", self._client.get_orders, req)
-        ]
+        seen: dict[str, BrokerOrder] = {}
+        until: Optional[datetime] = None
+        prev_oldest: Optional[datetime] = None
+        for _ in range(max_pages):
+            req = GetOrdersRequest(
+                status=QueryOrderStatus.ALL,
+                after=after,
+                until=until,
+                limit=page_size,
+                nested=True,
+                direction=Sort.DESC,
+            )
+            page = [
+                order_from_alpaca(o)
+                for o in self._call("list_orders_since", self._client.get_orders, req)
+            ]
+            new = [o for o in page if o.id not in seen]
+            for o in new:
+                seen[o.id] = o
+            if len(page) < page_size or not new:
+                break
+            oldest = min((o.created_at for o in page if o.created_at), default=None)
+            if oldest is None or (prev_oldest is not None and oldest >= prev_oldest):
+                break
+            prev_oldest = oldest
+            # ``until`` is exclusive: +1 us keeps orders sharing the boundary
+            # timestamp (dupes are dropped by id above)
+            until = oldest + timedelta(microseconds=1)
+        else:
+            log.warning(
+                "list_orders_since hit max_pages=%d; history truncated", max_pages
+            )
+        return list(seen.values())
 
     def get_order_by_client_id(self, client_order_id: str) -> Optional[BrokerOrder]:
         try:

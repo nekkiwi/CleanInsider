@@ -44,8 +44,9 @@ from src.live.store import OrderRow, PositionRow, Store
 log = logging.getLogger(__name__)
 
 NOT_FOUND_GRACE_S = 60.0
-MAX_PROTECT_ATTEMPTS = 3
-MAX_EXIT_ATTEMPTS = 5
+MAX_PROTECT_PER_DAY = 3
+MAX_EXIT_PER_DAY = 5
+RETRY_BACKOFF_S = 90.0
 MISSING_RECONCILES_BEFORE_CLOSE = 2
 
 
@@ -138,7 +139,7 @@ class PositionManager:
                 bo = self._lookup(o)
                 self.risk.record_api_success()
             except BrokerError as e:
-                self.risk.record_api_error(f"sync {o.client_order_id}: {e}")
+                self.risk.record_api_error(f"sync {o.client_order_id}: {e}", e)
                 continue
             if bo is None:
                 # Never reached the broker (crash before submit / lost request).
@@ -259,21 +260,87 @@ class PositionManager:
             try:
                 fn(item)
             except BrokerError as e:
-                self.risk.record_api_error(f"{what} {getattr(item, 'symbol', '')}: {e}")
+                self.risk.record_api_error(
+                    f"{what} {getattr(item, 'symbol', '')}: {e}", e
+                )
             except Exception as e:  # noqa: BLE001 - isolate, log, alert, fail safe
                 log.exception("position task failed", extra={"task": what})
-                self.risk.record_api_error(f"{what}: {type(e).__name__}: {e}")
+                self.risk.record_api_error(f"{what}: {type(e).__name__}: {e}", e)
                 self.notifier.send(
                     alert_error(f"{what} {getattr(item, 'symbol', '')}", e)
                 )
 
-    def _next_coid(self, pos: PositionRow, purpose: str) -> tuple[str, int]:
-        """First unused client id for (accession, purpose) and its attempt number."""
+    def _next_coid(self, pos: PositionRow, purpose: str) -> str:
+        """First unused client id for (accession, purpose)."""
         acc = pos.accession or accession_from_coid(pos.entry_client_order_id) or ""
         attempt = 0
         while self.store.get_order(client_order_id(acc, purpose, attempt)) is not None:
             attempt += 1
-        return client_order_id(acc, purpose, attempt), attempt
+        return client_order_id(acc, purpose, attempt)
+
+    def _attempt_gate(
+        self, pos: PositionRow, purpose: str, now: datetime, max_per_day: int
+    ) -> bool:
+        """Time backoff between attempts + a per-session-day cap.
+
+        Past the cap: one CRITICAL alert per day and no more attempts that
+        day; the counter resets on the next session day (never a permanent
+        give-up).
+        """
+        prior = self.store.orders_for(pos.accession, purpose)
+        if prior:
+            last = max((o.created_at or o.updated_at or now) for o in prior)
+            if (now - last).total_seconds() < RETRY_BACKOFF_S:
+                return False
+        today = to_et(now).date()
+        todays = [
+            o
+            for o in prior
+            if to_et(o.created_at or o.updated_at or now).date() == today
+            and o.status != "filled"
+        ]
+        if len(todays) < max_per_day:
+            return True
+        key = f"{purpose}_gave_up:{pos.entry_client_order_id}:{today.isoformat()}"
+        if self.store.kv_get(key) is None:
+            self.store.kv_set(key, now.isoformat())
+            self.notifier.send(
+                Alert(
+                    f"{'UNPROTECTED' if purpose == 'protect' else 'EXIT FAILING'} "
+                    f"{pos.symbol}",
+                    f"{len(todays)} {purpose} attempts failed today; retrying next "
+                    "session. Check the position manually.",
+                    Severity.CRITICAL,
+                    (purpose,),
+                )
+            )
+        return False
+
+    def _our_open_sells(
+        self, symbol: str, open_orders: list[BrokerOrder]
+    ) -> dict[str, tuple[BrokerOrder, BrokerOrder]]:
+        """Every open SELL on ``symbol`` that belongs to this bot, found at the
+        BROKER (not just the store, which may be a stale snapshot): our ci2-
+        client ids, children of our orders, or ids the store knows as legs.
+        Returns {order_id: (order, top_level_parent)}."""
+        prefix = COID_PREFIX + "-"
+        known = {
+            x
+            for o in self.store.orders_for_symbol(symbol)
+            for x in (o.broker_order_id, o.tp_leg_id, o.sl_leg_id)
+            if x
+        }
+        out: dict[str, tuple[BrokerOrder, BrokerOrder]] = {}
+        for parent in open_orders:
+            parent_ours = (
+                parent.client_order_id.startswith(prefix) or parent.id in known
+            )
+            for o in (parent, *parent.legs):
+                if o.symbol != symbol or o.side != "sell" or not o.is_open:
+                    continue
+                if parent_ours or o.client_order_id.startswith(prefix) or o.id in known:
+                    out[o.id] = (o, parent)
+        return out
 
     def _sync_protection(self, now: datetime) -> None:
         """Detect TP/SL fills on OCO or bracket legs and close positions."""
@@ -323,25 +390,37 @@ class PositionManager:
         now = self.clock.now()
         if not self.cal.is_regular_hours(now):
             return  # stops don't work in extended hours; attach at the open
+        todo = [p for p in self.store.active_positions() if self._needs_protection(p)]
+        if not todo:
+            return
+        broker_pos = {p.symbol: p for p in self.broker.list_positions()}
+        open_orders = self.broker.list_open_orders()
+        self.risk.record_api_success()
+        mismatch: list[str] = []
 
         def one(pos: PositionRow) -> None:
-            if not self._needs_protection(pos):
+            bp = broker_pos.get(pos.symbol)
+            if bp is None or bp.qty + 1e-9 < pos.qty:
+                # The broker no longer holds what the store thinks (e.g. a stop
+                # filled, then a transient error): a fresh OCO could open a
+                # SHORT. Never protect blind; reconcile instead.
+                mismatch.append(pos.symbol)
                 return
-            coid, attempt = self._next_coid(pos, "protect")
-            if attempt >= MAX_PROTECT_ATTEMPTS:
-                key = f"protect_gave_up:{pos.entry_client_order_id}"
-                if self.store.kv_get(key) is None:
-                    self.store.kv_set(key, now.isoformat())
-                    self.notifier.send(
-                        Alert(
-                            f"UNPROTECTED {pos.symbol}",
-                            f"{attempt} OCO attempts failed; time exit still scheduled "
-                            f"{pos.planned_exit_date}. Check manually.",
-                            Severity.CRITICAL,
-                            ("protect",),
-                        )
-                    )
+            ours = self._our_open_sells(pos.symbol, open_orders)
+            protects = [
+                parent
+                for _, parent in ours.values()
+                if _purpose_of(parent.client_order_id) == "protect"
+                or parent.order_class == "oco"
+            ]
+            if protects:
+                self._relink_protection(pos, protects[0], now)
                 return
+            if ours:
+                return  # some other sell (an exit) is working
+            if not self._attempt_gate(pos, "protect", now, MAX_PROTECT_PER_DAY):
+                return
+            coid = self._next_coid(pos, "protect")
             self.store.insert_order_intent(
                 coid,
                 accession=pos.accession,
@@ -371,8 +450,7 @@ class PositionManager:
                 bo = self.broker.submit_order(req)
                 self.risk.record_api_success()
             except BrokerRejected as e:
-                # e.g. price already through TP/SL; retried with a new id next
-                # pass, then CRITICAL alert; the time exit still applies
+                # e.g. price already through TP/SL; retried after backoff
                 self.store.update_order(
                     coid, now, status="rejected", error=str(e)[:500]
                 )
@@ -380,7 +458,7 @@ class PositionManager:
                 return
             except BrokerError as e:
                 self.store.update_order(coid, now, status="unknown", error=str(e)[:500])
-                self.risk.record_api_error(f"OCO submit {pos.symbol}: {e}")
+                self.risk.record_api_error(f"OCO submit {pos.symbol}: {e}", e)
                 return
             self.store.update_order(
                 coid, now, broker_order_id=bo.id, status=bo.status, submitted_at=now
@@ -390,7 +468,43 @@ class PositionManager:
                 extra={"symbol": pos.symbol, "tp": pos.tp_price, "sl": pos.sl_price},
             )
 
-        self._each("protect", self.store.active_positions(), one)
+        self._each("protect", todo, one)
+        if mismatch:
+            log.warning(
+                "broker qty below store qty; reconciling", extra={"symbols": mismatch}
+            )
+            self.reconcile()
+
+    def _relink_protection(
+        self, pos: PositionRow, parent: BrokerOrder, now: datetime
+    ) -> None:
+        """Adopt a protection order that already works at the broker."""
+        coid = parent.client_order_id
+        if self.store.get_order(coid) is None:
+            self.store.insert_order_intent(
+                coid,
+                accession=pos.accession,
+                symbol=pos.symbol,
+                side="sell",
+                purpose="protect",
+                qty=parent.qty,
+                limit_price=parent.limit_price,
+                extended_hours=False,
+                now=now,
+            )
+        self.store.update_order(
+            coid,
+            now,
+            broker_order_id=parent.id,
+            status=parent.status,
+            submitted_at=parent.created_at or now,
+        )
+        self.store.update_position(
+            pos.entry_client_order_id, now, protect_client_order_id=coid
+        )
+        log.warning(
+            "relinked live protection order", extra={"symbol": pos.symbol, "coid": coid}
+        )
 
     # ------------------------------------------------------------------ #
     # 3) time exits
@@ -436,51 +550,56 @@ class PositionManager:
         return n
 
     def _exit_position(self, pos: PositionRow, purpose: str, now: datetime) -> bool:
-        """Cancel protection, confirm, then market-sell. True if exit submitted."""
+        """Cancel ALL our open sells on the symbol (as seen at the broker),
+        confirm they are terminal, then market-sell. True if exit submitted."""
         try:
-            still_open = False
-            for oid in self._protection_order_ids(pos):
-                self.broker.cancel_order(oid)
-                bo = self.broker.get_order(oid)
-                if bo is not None and bo.is_filled:
-                    # protection filled first -> sync will close it with the real price
-                    return False
-                if bo is not None and not bo.is_terminal:
-                    still_open = True
-            if still_open:
-                log.info("waiting for protection cancel", extra={"symbol": pos.symbol})
-                return False
             broker_pos = {p.symbol: p for p in self.broker.list_positions()}
+            open_orders = self.broker.list_open_orders()
             self.risk.record_api_success()
         except BrokerError as e:
-            self.risk.record_api_error(f"time exit {pos.symbol}: {e}")
+            self.risk.record_api_error(f"time exit {pos.symbol}: {e}", e)
             return False
         bp = broker_pos.get(pos.symbol)
         if bp is None or bp.qty <= 0:
             self.reconcile()  # it's gone: let reconcile read the fill history
             return False
-        qty = min(pos.qty, bp.qty)
-        working = [
-            o
+        ours = self._our_open_sells(pos.symbol, open_orders)
+        if any(
+            _purpose_of(parent.client_order_id) in ("exit", "flatten")
+            for _, parent in ours.values()
+        ) or any(
+            o.symbol == pos.symbol and o.purpose in ("exit", "flatten")
             for o in self.store.open_orders()
-            if o.symbol == pos.symbol and o.purpose in ("exit", "flatten")
-        ]
-        if working:
+        ):
             return False  # an exit is already working
-        coid, attempt = self._next_coid(pos, purpose)
-        if attempt >= MAX_EXIT_ATTEMPTS:
-            key = f"exit_gave_up:{pos.entry_client_order_id}"
-            if self.store.kv_get(key) is None:
-                self.store.kv_set(key, now.isoformat())
-                self.notifier.send(
-                    Alert(
-                        f"EXIT FAILING {pos.symbol}",
-                        f"{attempt} exit attempts failed; manual intervention needed.",
-                        Severity.CRITICAL,
-                        ("exit",),
-                    )
-                )
+        targets = set(self._protection_order_ids(pos))
+        for o, parent in ours.values():
+            # OCO: cancelling the sell parent cancels both legs; bracket legs
+            # (buy parent) are cancelled one by one
+            targets.add(parent.id if parent.side == "sell" else o.id)
+        try:
+            for oid in sorted(targets):
+                self.broker.cancel_order(oid)
+            pending = False
+            for oid in sorted(targets):
+                bo = self.broker.get_order(oid)
+                if bo is None:
+                    continue
+                if bo.is_filled or any(leg.is_filled for leg in bo.legs):
+                    return False  # protection filled first; sync closes it
+                if not bo.is_terminal or any(not leg.is_terminal for leg in bo.legs):
+                    pending = True
+            self.risk.record_api_success()
+        except BrokerError as e:
+            self.risk.record_api_error(f"cancel protection {pos.symbol}: {e}", e)
             return False
+        if pending:
+            log.info("waiting for protection cancel", extra={"symbol": pos.symbol})
+            return False
+        qty = min(pos.qty, bp.qty)
+        if not self._attempt_gate(pos, purpose, now, MAX_EXIT_PER_DAY):
+            return False
+        coid = self._next_coid(pos, purpose)
         if not self.store.insert_order_intent(
             coid,
             accession=pos.accession,
@@ -519,7 +638,7 @@ class PositionManager:
             return False
         except BrokerError as e:
             self.store.update_order(coid, now, status="unknown", error=str(e)[:500])
-            self.risk.record_api_error(f"exit submit {pos.symbol}: {e}")
+            self.risk.record_api_error(f"exit submit {pos.symbol}: {e}", e)
             return False
         self.store.update_order(
             coid, now, broker_order_id=bo.id, status=bo.status, submitted_at=now
@@ -529,6 +648,10 @@ class PositionManager:
             extra={"symbol": pos.symbol, "qty": qty, "purpose": purpose},
         )
         return True
+
+    def all_exiting(self) -> bool:
+        """True when every active position has a working exit (or none left)."""
+        return all(p.status == "closing" for p in self.store.active_positions())
 
     def flatten_all(self) -> int:
         """Operator flatten: exit every active position now (RTH only)."""
@@ -561,7 +684,7 @@ class PositionManager:
             )
             self.risk.record_api_success()
         except BrokerError as e:
-            self.risk.record_api_error(f"reconcile: {e}")
+            self.risk.record_api_error(f"reconcile: {e}", e)
             return stats
 
         flat_children = [leg for o in history for leg in o.legs]
@@ -755,7 +878,7 @@ class PositionManager:
                         "cancelled orphaned sell", extra={"coid": o.client_order_id}
                     )
                 except BrokerError as e:
-                    self.risk.record_api_error(f"cancel orphan {o.symbol}: {e}")
+                    self.risk.record_api_error(f"cancel orphan {o.symbol}: {e}", e)
         # (d) our open BUY orders unknown to the store -> track them
         for o in open_orders:
             if (

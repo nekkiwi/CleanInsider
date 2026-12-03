@@ -104,6 +104,13 @@ MIGRATIONS: list[str] = [
     );
     CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     """,
+    # v2: order creation time (retry backoff / per-day attempt counting) and
+    # kill-switch high-water rebase audit
+    """
+    ALTER TABLE orders ADD COLUMN created_at TEXT;
+    UPDATE orders SET created_at = updated_at WHERE created_at IS NULL;
+    ALTER TABLE kill_switch ADD COLUMN hwm_rebased_to REAL;
+    """,
 ]
 
 TERMINAL_ORDER_STATUSES = frozenset(
@@ -167,6 +174,7 @@ class OrderRow:
     sl_leg_id: str | None
     error: str | None
     updated_at: datetime | None = None
+    created_at: datetime | None = None
 
     @property
     def is_terminal(self) -> bool:
@@ -286,6 +294,16 @@ class Store:
     # ------------------------------------------------------------------ #
     # filings / events
     # ------------------------------------------------------------------ #
+    def filings_with_status(self, status: str) -> list[str]:
+        rows = self._q(
+            "SELECT accession FROM filings WHERE status=? ORDER BY seen_at", (status,)
+        )
+        return [r["accession"] for r in rows]
+
+    def get_event(self, accession: str) -> EventRow | None:
+        rows = self._q("SELECT * FROM events WHERE accession=?", (accession,))
+        return _event(rows[0]) if rows else None
+
     def has_filing(self, accession: str) -> bool:
         return bool(self._q("SELECT 1 FROM filings WHERE accession=?", (accession,)))
 
@@ -452,8 +470,8 @@ class Store:
         with self.tx() as c:
             cur = c.execute(
                 """INSERT INTO orders (client_order_id, accession, symbol, side, purpose,
-                       qty, limit_price, extended_hours, status, updated_at)
-                   VALUES (?,?,?,?,?,?,?,?, 'pending_submit', ?)
+                       qty, limit_price, extended_hours, status, updated_at, created_at)
+                   VALUES (?,?,?,?,?,?,?,?, 'pending_submit', ?, ?)
                    ON CONFLICT(client_order_id) DO NOTHING""",
                 (
                     client_order_id,
@@ -465,9 +483,24 @@ class Store:
                     limit_price,
                     int(extended_hours),
                     iso(now),
+                    iso(now),
                 ),
             )
             return cur.rowcount == 1
+
+    def orders_for(self, accession: str | None, purpose: str) -> list[OrderRow]:
+        """Every order row (any status) for one trade + purpose, oldest first."""
+        rows = self._q(
+            """SELECT * FROM orders WHERE accession IS ? AND purpose=?
+               ORDER BY COALESCE(created_at, updated_at)""",
+            (accession, purpose),
+        )
+        return [_order(r) for r in rows]
+
+    def orders_for_symbol(self, symbol: str) -> list[OrderRow]:
+        return [
+            _order(r) for r in self._q("SELECT * FROM orders WHERE symbol=?", (symbol,))
+        ]
 
     def update_order(self, client_order_id: str, now: datetime, **fields: Any) -> None:
         allowed = {
@@ -660,11 +693,26 @@ class Store:
             )
             return cur.rowcount == 1
 
-    def reset_kill_switch(self, by: str, now: datetime) -> None:
-        self._x(
-            "UPDATE kill_switch SET active=0, reset_at=?, reset_by=? WHERE id=1",
-            (iso(now), by),
-        )
+    def reset_kill_switch(
+        self, by: str, now: datetime, rebase_high_water_to: float | None = None
+    ) -> None:
+        """Clear the switch. ``rebase_high_water_to`` (current equity) lowers the
+        drawdown high-water mark so the switch does not re-trip immediately."""
+        with self.tx() as c:
+            c.execute(
+                """UPDATE kill_switch SET active=0, reset_at=?, reset_by=?,
+                   hwm_rebased_to=? WHERE id=1""",
+                (iso(now), by, rebase_high_water_to),
+            )
+            if rebase_high_water_to is not None:
+                c.execute(
+                    "UPDATE daily_equity SET high_water=MIN(high_water, ?)",
+                    (rebase_high_water_to,),
+                )
+
+    def high_water(self) -> float | None:
+        v = self._q("SELECT MAX(high_water) FROM daily_equity")[0][0]
+        return float(v) if v is not None else None
 
     def heartbeat(self, component: str, now: datetime, detail: str = "") -> None:
         self._x(
@@ -760,6 +808,7 @@ def _order(r: sqlite3.Row) -> OrderRow:
         sl_leg_id=r["sl_leg_id"],
         error=r["error"],
         updated_at=parse_iso(r["updated_at"]),
+        created_at=parse_iso(r["created_at"]) or parse_iso(r["updated_at"]),
     )
 
 
