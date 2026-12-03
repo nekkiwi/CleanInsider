@@ -125,3 +125,8 @@ dmypy.json
 # Live daemon runtime state + logs (v2)
 /state/
 /logs/
+
+# local secrets (public repo!)
+*_key.txt
+*.key
+cleaninsider.zip
