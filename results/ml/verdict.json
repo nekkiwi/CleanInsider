@@ -1,0 +1,8 @@
+{
+ "rule_sharpe": 1.1918590008717143,
+ "rule_trades": 717,
+ "tabpfn_p1_placebo_median_sharpe": 0.330367059453744,
+ "n_dsr_trials": 10,
+ "triggered": false,
+ "holdout_config": null
+}
