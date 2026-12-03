@@ -44,6 +44,9 @@ from src.live.store import OrderRow, PositionRow, Store
 log = logging.getLogger(__name__)
 
 NOT_FOUND_GRACE_S = 60.0
+MAX_PROTECT_ATTEMPTS = 3
+MAX_EXIT_ATTEMPTS = 5
+MISSING_RECONCILES_BEFORE_CLOSE = 2
 
 
 def _purpose_of(coid: str) -> Optional[str]:
@@ -148,6 +151,17 @@ class PositionManager:
                     log.warning(
                         "order not found at broker", extra={"coid": o.client_order_id}
                     )
+                    if o.purpose in ("exit", "flatten"):
+                        # exit never reached the broker: reopen so it is retried
+                        # (and re-protected) instead of sticking in 'closing'
+                        pos = self._position_for_exit(o.client_order_id)
+                        if pos is not None:
+                            self.store.update_position(
+                                pos.entry_client_order_id,
+                                now,
+                                status="open",
+                                exit_client_order_id=None,
+                            )
                 continue
             self._apply(o, bo, now)
         # Bracket legs / OCO legs are tracked through positions.
@@ -219,11 +233,18 @@ class PositionManager:
             sl_price=sl,
             now=now,
         )
-        if bo.order_class == "bracket" or o.tp_leg_id or o.sl_leg_id:
-            # bracket legs protect it; remember the entry id as the protection
-            self.store.update_position(
-                o.client_order_id, now, protect_client_order_id=o.client_order_id
-            )
+        if bo.legs:
+            if all(abs(leg.qty - bo.filled_qty) < 1e-9 for leg in bo.legs):
+                # bracket legs cover the filled qty: they are the protection
+                self.store.update_position(
+                    o.client_order_id, now, protect_client_order_id=o.client_order_id
+                )
+            else:
+                # partial fill: legs sized to the original qty would block the
+                # exit; cancel them and let ensure_protection attach a right-sized OCO
+                for leg in bo.legs:
+                    if not leg.is_terminal:
+                        self.broker.cancel_order(leg.id)
         log.info(
             "position opened",
             extra={"symbol": o.symbol, "qty": bo.filled_qty, "price": price},
@@ -232,21 +253,40 @@ class PositionManager:
             alert_fill(o.symbol, "BUY", bo.filled_qty, price, o.client_order_id)
         )
 
+    def _each(self, what: str, items, fn) -> None:  # noqa: ANN001
+        """Run fn per item; one bad position must not starve the others."""
+        for item in items:
+            try:
+                fn(item)
+            except BrokerError as e:
+                self.risk.record_api_error(f"{what} {getattr(item, 'symbol', '')}: {e}")
+            except Exception as e:  # noqa: BLE001 - isolate, log, alert, fail safe
+                log.exception("position task failed", extra={"task": what})
+                self.risk.record_api_error(f"{what}: {type(e).__name__}: {e}")
+                self.notifier.send(
+                    alert_error(f"{what} {getattr(item, 'symbol', '')}", e)
+                )
+
+    def _next_coid(self, pos: PositionRow, purpose: str) -> tuple[str, int]:
+        """First unused client id for (accession, purpose) and its attempt number."""
+        acc = pos.accession or accession_from_coid(pos.entry_client_order_id) or ""
+        attempt = 0
+        while self.store.get_order(client_order_id(acc, purpose, attempt)) is not None:
+            attempt += 1
+        return client_order_id(acc, purpose, attempt), attempt
+
     def _sync_protection(self, now: datetime) -> None:
         """Detect TP/SL fills on OCO or bracket legs and close positions."""
-        for pos in self.store.active_positions():
+
+        def one(pos: PositionRow) -> None:
             pcoid = pos.protect_client_order_id
             if not pcoid:
-                continue
+                return
             prot = self.store.get_order(pcoid)
-            try:
-                bo = self.broker.get_order_by_client_id(pcoid)
-                self.risk.record_api_success()
-            except BrokerError as e:
-                self.risk.record_api_error(f"protect sync {pos.symbol}: {e}")
-                continue
+            bo = self.broker.get_order_by_client_id(pcoid)
+            self.risk.record_api_success()
             if bo is None:
-                continue
+                return
             candidates: list[BrokerOrder] = list(bo.legs)
             if prot is not None and prot.purpose == "protect":
                 candidates.insert(0, bo)  # OCO parent is the take-profit limit
@@ -256,25 +296,53 @@ class PositionManager:
                     if prot is not None:
                         self.store.update_order(pcoid, now, status="filled")
                     self._close(pos, reason, leg.filled_avg_price, leg.filled_at or now)
-                    break
+                    return
+
+        self._each("protect_sync", self.store.active_positions(), one)
 
     # ------------------------------------------------------------------ #
     # 2) protection (OCO after fill)
     # ------------------------------------------------------------------ #
+    def _needs_protection(self, pos: PositionRow) -> bool:
+        if pos.status != "open" or pos.tp_price is None or pos.sl_price is None:
+            return False
+        if not pos.protect_client_order_id:
+            return True
+        o = self.store.get_order(pos.protect_client_order_id)
+        if o is None:
+            return True
+        if o.purpose == "entry":  # bracket legs
+            return False
+        # a protect order that ended without filling (rejected / canceled /
+        # expired / never reached the broker) leaves the position naked
+        return o.is_terminal and o.status != "filled"
+
     def ensure_protection(self) -> None:
-        if self.cfg.execution.exit_protection != "oco_after_fill":
+        if self.cfg.execution.exit_protection == "none":
             return
         now = self.clock.now()
         if not self.cal.is_regular_hours(now):
             return  # stops don't work in extended hours; attach at the open
-        for pos in self.store.active_positions():
-            if pos.status != "open" or pos.protect_client_order_id:
-                continue
-            if pos.tp_price is None or pos.sl_price is None:
-                continue
-            acc = pos.accession or accession_from_coid(pos.entry_client_order_id) or ""
-            coid = client_order_id(acc, "protect")
-            if not self.store.insert_order_intent(
+
+        def one(pos: PositionRow) -> None:
+            if not self._needs_protection(pos):
+                return
+            coid, attempt = self._next_coid(pos, "protect")
+            if attempt >= MAX_PROTECT_ATTEMPTS:
+                key = f"protect_gave_up:{pos.entry_client_order_id}"
+                if self.store.kv_get(key) is None:
+                    self.store.kv_set(key, now.isoformat())
+                    self.notifier.send(
+                        Alert(
+                            f"UNPROTECTED {pos.symbol}",
+                            f"{attempt} OCO attempts failed; time exit still scheduled "
+                            f"{pos.planned_exit_date}. Check manually.",
+                            Severity.CRITICAL,
+                            ("protect",),
+                        )
+                    )
+                return
+            self.store.insert_order_intent(
                 coid,
                 accession=pos.accession,
                 symbol=pos.symbol,
@@ -284,11 +352,10 @@ class PositionManager:
                 limit_price=pos.tp_price,
                 extended_hours=False,
                 now=now,
-            ):
-                self.store.update_position(
-                    pos.entry_client_order_id, now, protect_client_order_id=coid
-                )
-                continue
+            )
+            self.store.update_position(
+                pos.entry_client_order_id, now, protect_client_order_id=coid
+            )
             req = OrderRequest(
                 symbol=pos.symbol,
                 side="sell",
@@ -300,23 +367,21 @@ class PositionManager:
                 take_profit_price=pos.tp_price,
                 stop_loss_price=pos.sl_price,
             )
-            self.store.update_position(
-                pos.entry_client_order_id, now, protect_client_order_id=coid
-            )
             try:
                 bo = self.broker.submit_order(req)
                 self.risk.record_api_success()
             except BrokerRejected as e:
-                # e.g. price already through TP/SL; time exit still applies
+                # e.g. price already through TP/SL; retried with a new id next
+                # pass, then CRITICAL alert; the time exit still applies
                 self.store.update_order(
                     coid, now, status="rejected", error=str(e)[:500]
                 )
                 self.notifier.send(alert_error(f"OCO rejected {pos.symbol}", e))
-                continue
+                return
             except BrokerError as e:
                 self.store.update_order(coid, now, status="unknown", error=str(e)[:500])
                 self.risk.record_api_error(f"OCO submit {pos.symbol}: {e}")
-                continue
+                return
             self.store.update_order(
                 coid, now, broker_order_id=bo.id, status=bo.status, submitted_at=now
             )
@@ -324,6 +389,8 @@ class PositionManager:
                 "protection attached",
                 extra={"symbol": pos.symbol, "tp": pos.tp_price, "sl": pos.sl_price},
             )
+
+        self._each("protect", self.store.active_positions(), one)
 
     # ------------------------------------------------------------------ #
     # 3) time exits
@@ -356,11 +423,16 @@ class PositionManager:
     def run_time_exits(self) -> int:
         now = self.clock.now()
         n = 0
-        for pos in self.store.active_positions():
-            if not self.due_for_time_exit(pos, now):
-                continue
-            if self._exit_position(pos, "exit", now):
-                n += 1
+        submitted: list[str] = []
+
+        def one(pos: PositionRow) -> None:
+            if self.due_for_time_exit(pos, now) and self._exit_position(
+                pos, "exit", now
+            ):
+                submitted.append(pos.symbol)
+
+        self._each("time_exit", self.store.active_positions(), one)
+        n += len(submitted)
         return n
 
     def _exit_position(self, pos: PositionRow, purpose: str, now: datetime) -> bool:
@@ -388,16 +460,28 @@ class PositionManager:
             self.reconcile()  # it's gone: let reconcile read the fill history
             return False
         qty = min(pos.qty, bp.qty)
-        acc = pos.accession or accession_from_coid(pos.entry_client_order_id) or ""
-        attempt = 0
-        coid = client_order_id(acc, purpose, attempt)
-        while self.store.get_order(coid) is not None and attempt < 9:
-            existing = self.store.get_order(coid)
-            if existing is not None and not existing.is_terminal:
-                return False  # an exit is already working
-            attempt += 1
-            coid = client_order_id(acc, purpose, attempt)
-        self.store.insert_order_intent(
+        working = [
+            o
+            for o in self.store.open_orders()
+            if o.symbol == pos.symbol and o.purpose in ("exit", "flatten")
+        ]
+        if working:
+            return False  # an exit is already working
+        coid, attempt = self._next_coid(pos, purpose)
+        if attempt >= MAX_EXIT_ATTEMPTS:
+            key = f"exit_gave_up:{pos.entry_client_order_id}"
+            if self.store.kv_get(key) is None:
+                self.store.kv_set(key, now.isoformat())
+                self.notifier.send(
+                    Alert(
+                        f"EXIT FAILING {pos.symbol}",
+                        f"{attempt} exit attempts failed; manual intervention needed.",
+                        Severity.CRITICAL,
+                        ("exit",),
+                    )
+                )
+            return False
+        if not self.store.insert_order_intent(
             coid,
             accession=pos.accession,
             symbol=pos.symbol,
@@ -407,7 +491,8 @@ class PositionManager:
             limit_price=None,
             extended_hours=False,
             now=now,
-        )
+        ):
+            return False
         self.store.update_position(
             pos.entry_client_order_id, now, status="closing", exit_client_order_id=coid
         )
@@ -485,7 +570,10 @@ class PositionManager:
         # (a) store says active, broker says flat
         for pos in self.store.active_positions():
             bp = positions.get(pos.symbol)
+            miss_key = f"missing_count:{pos.entry_client_order_id}"
             if bp is not None and bp.qty > 0:
+                if self.store.kv_get(miss_key):
+                    self.store.kv_set(miss_key, "")
                 if abs(bp.qty - pos.qty) > 1e-9:
                     self.store.update_position(
                         pos.entry_client_order_id, now, qty=bp.qty
@@ -516,6 +604,12 @@ class PositionManager:
                 )
                 self._close(pos, reason, last.filled_avg_price, last.filled_at or now)
             else:
+                # a single empty/lagging positions read must not close a live
+                # position: require consecutive misses before giving up on it
+                misses = int(self.store.kv_get(miss_key) or 0) + 1
+                self.store.kv_set(miss_key, str(misses))
+                if misses < MISSING_RECONCILES_BEFORE_CLOSE:
+                    continue
                 self._close(pos, "missing_at_broker", None, now)
                 self.notifier.send(
                     Alert(
@@ -529,9 +623,14 @@ class PositionManager:
 
         # (b) broker position with no active store row -> adopt if it is ours
         active_syms = {p.symbol for p in self.store.active_positions()}
+        working_entry_syms = {
+            o.symbol
+            for o in open_orders
+            if o.side == "buy" and _purpose_of(o.client_order_id) == "entry"
+        } | {o.symbol for o in self.store.open_orders(purpose="entry")}
         for sym, bp in positions.items():
-            if sym in active_syms:
-                continue
+            if sym in active_syms or sym in working_entry_syms:
+                continue  # entry still working: sync_orders opens it on completion
             ours = [
                 o
                 for o in history
@@ -555,6 +654,21 @@ class PositionManager:
                     )
                 continue
             entry = max(ours, key=lambda o: o.filled_at or o.created_at or now)
+            existing = self.store.get_position(entry.client_order_id)
+            if existing is not None and existing.status == "closed":
+                if existing.exit_reason != "missing_at_broker":
+                    # our trade was closed; this holding is someone else's
+                    stats["unmanaged"] += 1
+                    continue
+                self.store.update_position(
+                    entry.client_order_id,
+                    now,
+                    status="open",
+                    exit_reason=None,
+                    exit_price=None,
+                    exit_time=None,
+                    realized_pnl=None,
+                )
             fill_time = entry.filled_at or entry.created_at or now
             price = entry.filled_avg_price or bp.avg_entry_price
             tp, sl = self._tp_sl(price)

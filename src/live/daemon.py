@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import socket
+import sqlite3
 import time
 from dataclasses import replace
 from datetime import date, datetime, timedelta
@@ -158,6 +159,8 @@ class LiveDaemon:
         self._guard("reconcile", self.pm.reconcile)
         self._guard("sync_orders", self.pm.sync_orders)
         self._guard("equity", self._update_equity)
+        # GTC bracket entries may have outlived a crash: cancel stale ones now
+        self._guard("cancel_stale", self.execution.cancel_stale_entries)
         mode = "PAPER" if self.cfg.paper else "LIVE"
         self.notifier.send(
             Alert(
@@ -214,11 +217,21 @@ class LiveDaemon:
         )
 
         if self._due("heartbeat", 5, now):
-            self.store.heartbeat("daemon", now, "active" if in_poll_window else "idle")
-        if self._due("lease", 30, now):
-            holder = self.store.acquire_lease(
-                LEASE_NAME, self.holder, self.cfg.state_sync.lease_ttl_s, now
+            self._guard(
+                "heartbeat",
+                lambda: self.store.heartbeat(
+                    "daemon", now, "active" if in_poll_window else "idle"
+                ),
             )
+        if self._due("lease", 30, now):
+            holder: str | None = None
+            try:
+                holder = self.store.acquire_lease(
+                    LEASE_NAME, self.holder, self.cfg.state_sync.lease_ttl_s, now
+                )
+            except sqlite3.Error as e:
+                log.error("lease renew failed", extra={"error": str(e)})
+                self.risk.record_api_error(f"lease: {e}")
             if holder is not None:
                 self.notifier.send(
                     Alert(
@@ -281,6 +294,25 @@ class LiveDaemon:
         acct = self.broker.get_account()
         self.risk.record_api_success()
         self.risk.update_equity(acct)
+        if (
+            self.cfg.risk.flatten_on_kill
+            and self.risk.kill_switch_active()
+            and self.cal.is_regular_hours(self.clock.now())
+            and self.store.active_positions()
+        ):
+            ks = self.store.kill_switch()
+            key = f"flattened_for_kill:{ks.tripped_at.isoformat() if ks.tripped_at else ''}"
+            if self.store.kv_get(key) is None:
+                self.store.kv_set(key, self.clock.now().isoformat())
+                n = self.pm.flatten_all()
+                self.notifier.send(
+                    Alert(
+                        "Flattened on kill switch",
+                        f"{n} exits submitted",
+                        Severity.CRITICAL,
+                        ("kill_switch",),
+                    )
+                )
 
     # ------------------------------------------------------------------ #
     # feed -> events -> signals

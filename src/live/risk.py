@@ -51,8 +51,8 @@ class CircuitBreaker:
         return False
 
     def record_success(self) -> None:
-        if self._opened_at is None:
-            self._errors.clear()
+        """Successes don't reset the count: errors age out of the window, so
+        interleaved success/failure (reads OK, submits failing) still trips."""
 
     def is_open(self) -> bool:
         if self._opened_at is None:

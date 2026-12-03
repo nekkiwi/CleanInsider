@@ -36,6 +36,9 @@ from src.live.store import SignalRow, Store
 log = logging.getLogger(__name__)
 
 COID_PREFIX = "ci2"
+ENTRY_RETRY_INTERVAL_S = 5.0
+# explicit letters: "exit" and "entry" share a first letter
+PURPOSE_LETTER = {"entry": "e", "protect": "p", "exit": "x", "flatten": "f"}
 
 
 def client_order_id(accession: str, purpose: str, attempt: int = 0) -> str:
@@ -46,7 +49,11 @@ def client_order_id(accession: str, purpose: str, attempt: int = 0) -> str:
     digits = "".join(ch for ch in accession if ch.isdigit())
     if not digits:
         raise ValueError(f"bad accession {accession!r}")
-    return f"{COID_PREFIX}-{digits}-{purpose[0]}{attempt}"
+    try:
+        letter = PURPOSE_LETTER[purpose]
+    except KeyError:
+        raise ValueError(f"unknown purpose {purpose!r}") from None
+    return f"{COID_PREFIX}-{digits}-{letter}{attempt}"
 
 
 def accession_from_coid(coid: str) -> Optional[str]:
@@ -147,6 +154,7 @@ class ExecutionEngine:
         self.cfg = cfg
         self.notifier = notifier
         self.clock = clock
+        self._last_try: dict[str, datetime] = {}
 
     # ------------------------------------------------------------------ #
     def process_pending(self) -> dict[str, EntryOutcome]:
@@ -163,6 +171,13 @@ class ExecutionEngine:
                 continue
             if not self._session_ok(sig, now):
                 continue
+            last = self._last_try.get(sig.accession)
+            if (
+                last is not None
+                and (now - last).total_seconds() < ENTRY_RETRY_INTERVAL_S
+            ):
+                continue  # throttle retries of deferred signals (API rate limits)
+            self._last_try[sig.accession] = now
             out[sig.accession] = self.submit_entry(sig)
         return out
 
@@ -272,6 +287,8 @@ class ExecutionEngine:
             n_positions=n_positions,
             now=now,
         )
+        if not verdict.ok and set(verdict.reasons) <= {"circuit_breaker"}:
+            return "deferred"  # transient: retry until the signal deadline
         if not verdict.ok:
             log.warning(
                 "entry blocked by risk",

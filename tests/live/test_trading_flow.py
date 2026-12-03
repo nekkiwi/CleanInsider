@@ -117,6 +117,9 @@ def test_client_order_id_roundtrip():
     assert coid == "ci2-000123456726000001-e0" and len(coid) <= 48
     assert accession_from_coid(coid) == ACC1
     assert client_order_id(ACC1, "protect") != coid
+    ids = {client_order_id(ACC1, p) for p in ("entry", "protect", "exit", "flatten")}
+    assert len(ids) == 4  # no collisions between purposes
+    assert client_order_id(ACC1, "exit").endswith("-x0")
 
 
 def test_resolve_entry_price_paths():
@@ -410,8 +413,69 @@ def test_reconcile_cancels_orphan_legs_and_closes_vanished(tmp_path):
     # operator sells manually at the broker; OCO left dangling
     env.broker.positions.clear()
     stats = env.pm.reconcile()
-    assert stats["orphan_legs_cancelled"] == 1 and stats["closed_external"] == 1
+    # one empty positions read is not enough to declare it gone
+    assert stats["orphan_legs_cancelled"] == 1 and stats["closed_external"] == 0
+    assert env.store.get_position(coid).status == "open"
+    stats = env.pm.reconcile()
+    assert stats["closed_external"] == 1
     assert env.store.get_position(coid).status == "closed"
+
+
+def _entered(tmp_path, t=None) -> tuple[Env, str]:
+    t = t or et(2026, 12, 1, 11, 0)
+    env = make_env(tmp_path, t)
+    env.md.liquid("ACME")
+    env.daemon.startup()
+    _cluster(env, t)
+    env.poller.queue.append(snapshot_result(make_filing(ACC1, t), ACC1))
+    env.clock.advance(seconds=40)
+    env.daemon.tick()
+    coid = client_order_id(ACC1, "entry")
+    return env, coid
+
+
+def test_exit_that_never_reached_broker_is_reopened_and_retried(tmp_path):
+    env, coid = _entered(tmp_path)
+    env.broker.fill(coid, 50.0)
+    env.clock.advance(seconds=20)
+    env.daemon.tick()
+    pos = env.store.get_position(coid)
+    env.clock.set(et(2026, 12, 8, 15, 51))  # planned exit day
+    assert pos.planned_exit_date == date(2026, 12, 8)
+    env.broker.fail_next_submit = BrokerUnavailable("timeout")
+    env.daemon.tick()
+    assert env.store.get_position(coid).status == "closing"
+    env.clock.advance(seconds=80)  # past the not-found grace period
+    env.daemon.tick()
+    env.clock.advance(seconds=20)
+    env.daemon.tick()
+    sells = [r for r in env.broker.submitted if r.side == "sell" and r.type == "market"]
+    assert len(sells) == 1 and sells[0].client_order_id.endswith("-x1")
+
+
+def test_rejected_oco_is_reattached_with_new_id(tmp_path):
+    from src.live.broker import BrokerRejected
+
+    env, coid = _entered(tmp_path)
+    env.broker.fill(coid, 50.0)
+    env.broker.fail_next_submit = BrokerRejected("422 price through stop")
+    env.clock.advance(seconds=20)
+    env.daemon.tick()
+    assert env.store.get_order(client_order_id(ACC1, "protect")).status == "rejected"
+    env.clock.advance(seconds=20)
+    env.daemon.tick()
+    oco = [r for r in env.broker.submitted if r.order_class == "oco"]
+    assert [r.client_order_id[-2:] for r in oco] == ["p1"]
+    assert env.store.get_position(coid).protect_client_order_id.endswith("-p1")
+
+
+def test_no_adoption_while_entry_still_working(tmp_path):
+    env, coid = _entered(tmp_path)
+    env.broker.fill(coid, 50.0, qty=30, status="partially_filled")
+    env2 = env.restart(keep_store=False, tmp_path=tmp_path)
+    stats = env2.pm.reconcile()
+    assert stats["adopted"] == 0
+    assert env2.store.get_order(coid) is not None  # tracked via step (d)
 
 
 def test_unmanaged_position_left_alone(tmp_path):

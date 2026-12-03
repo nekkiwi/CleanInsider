@@ -198,7 +198,10 @@ the workflow posts a high-priority ntfy message if a session fails or times out.
 Without `NTFY_TOPIC` you only see failures in the Actions tab / GitHub e-mail.
 
 **Schedule.** Runners live at most 6 h, so the day is covered by three weekday
-sessions of ≤ 5h45m (`--max-runtime`). Cron is UTC and ignores DST:
+sessions of ≤ 5h45m (`--max-runtime`). The workflow also passes
+`--exit-when-done`, so a session exits right after the 20:05 ET daily report
+(and immediately on market holidays) instead of idling until its max runtime.
+Cron is UTC and ignores DST:
 
 | Cron (UTC) | Session (UTC) | EDT (UTC−4) | EST (UTC−5) |
 |---|---|---|---|

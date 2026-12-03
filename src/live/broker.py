@@ -267,11 +267,22 @@ class AlpacaBroker:
             )
         except OrderNotFound:
             return None
-        return order_from_alpaca(o)
+        bo = order_from_alpaca(o)
+        if bo.order_class in ("bracket", "oco", "oto") and not bo.legs:
+            # by-client-id has no `nested` option; re-read by id to get legs
+            return self.get_order(bo.id) or bo
+        return bo
 
     def get_order(self, order_id: str) -> Optional[BrokerOrder]:
+        from alpaca.trading.requests import GetOrderByIdRequest
+
         try:
-            o = self._call("get_order", self._client.get_order_by_id, order_id)
+            o = self._call(
+                "get_order",
+                self._client.get_order_by_id,
+                order_id,
+                GetOrderByIdRequest(nested=True),
+            )
         except OrderNotFound:
             return None
         return order_from_alpaca(o)
