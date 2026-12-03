@@ -32,7 +32,8 @@ def screener_url(start: date, end: date, page: int) -> str:
         f"{end.month}%2F{end.day}%2F{end.year}"
     )
     return (
-        "http://openinsider.com/screener?pl=&ph=&ll=&lh=&fd=-1&fdr=" + ds
+        "http://openinsider.com/screener?pl=&ph=&ll=&lh=&fd=-1&fdr="
+        + ds
         + "&td=0&tdr=&fdlyl=&fdlyh=&daysago=&xp=1&vl=10&vh=&ocl=&och=&sic1=-1"
         "&sicl=100&sich=9999&grp=0&nfl=&nfh=&nil=&nih=&nol=&noh=&v2l=&v2h="
         "&oc2l=&oc2h=&sortcol=0&cnt=1000&page=" + str(page)

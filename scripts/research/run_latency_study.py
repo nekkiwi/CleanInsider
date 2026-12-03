@@ -47,9 +47,11 @@ EXITS = ["h5", "h10", "h21", "tpsl"]
 COST_MULTS = [1, 2, 3]
 RULES = ["r_primary", "r_liquid_all", "r_liquid_ceocfo", "r_liquid_cluster2"]
 HEAD_ENTRY, HEAD_EXIT = "d5_fall", "h5"
-PERIODS = [("2016-2020", "2016-01-01", "2021-01-01"),
-           ("2021-2023", "2021-01-01", "2024-01-01"),
-           ("2024-2026", "2024-01-01", "2026-05-23")]
+PERIODS = [
+    ("2016-2020", "2016-01-01", "2021-01-01"),
+    ("2021-2023", "2021-01-01", "2024-01-01"),
+    ("2024-2026", "2024-01-01", "2026-05-23"),
+]
 SESSIONS = ["pre", "rth", "ah", "late"]
 
 
@@ -77,8 +79,13 @@ def stage_trades() -> None:
             if d is None:
                 continue
             bars = by_sym.get(r.ticker)
-            cov.append((r.event_id, bars is not None and len(bars) > 0,
-                        0 if bars is None else len(bars)))
+            cov.append(
+                (
+                    r.event_id,
+                    bars is not None and len(bars) > 0,
+                    0 if bars is None else len(bars),
+                )
+            )
             beta = panel.beta_before(r.ticker, day, spy)
             t_acc = r.acceptance_dt
             for mode in modes:
@@ -93,8 +100,11 @@ def stage_trades() -> None:
                 else:
                     spy_px = spy["rc"][f.day_idx]
                 if not np.isfinite(spy_px) and f.day_idx > 0:  # fallback: prior close
-                    spy_px = spy["rc"][f.day_idx - 1] * spy["factor"][f.day_idx - 1] \
+                    spy_px = (
+                        spy["rc"][f.day_idx - 1]
+                        * spy["factor"][f.day_idx - 1]
                         / spy["factor"][f.day_idx]
+                    )
                 spy_e = spy_px * spy["factor"][f.day_idx]
                 e_adj = f.price * d["factor"][f.day_idx]
                 rem = rth_remainder(bars, f) if f.kind == "rth" else (None, None)
@@ -109,19 +119,51 @@ def stage_trades() -> None:
                         if res is None:
                             continue
                         (x_idx, x_adj), why = res, "time"
-                    rows.append((r.event_id, mode, ex, f.day_idx, f.ts, x_idx, e_adj,
-                                 x_adj, x_adj / e_adj - 1,
-                                 spy["ac"][x_idx] / spy_e - 1, beta, f.cost, RTH_COST,
-                                 f.kind, f.after_close, why))
+                    rows.append(
+                        (
+                            r.event_id,
+                            mode,
+                            ex,
+                            f.day_idx,
+                            f.ts,
+                            x_idx,
+                            e_adj,
+                            x_adj,
+                            x_adj / e_adj - 1,
+                            spy["ac"][x_idx] / spy_e - 1,
+                            beta,
+                            f.cost,
+                            RTH_COST,
+                            f.kind,
+                            f.after_close,
+                            why,
+                        )
+                    )
         if n_day % 250 == 0:
             print(f"day {n_day}  rows={len(rows)}  {time.time()-t0:.0f}s", flush=True)
-    cols = ["event_id", "mode", "exit", "entry_idx", "entry_ts", "exit_idx", "e_adj",
-            "x_adj", "gross", "spy_ret", "beta", "c_in", "c_out", "kind",
-            "after_close", "exit_reason"]
+    cols = [
+        "event_id",
+        "mode",
+        "exit",
+        "entry_idx",
+        "entry_ts",
+        "exit_idx",
+        "e_adj",
+        "x_adj",
+        "gross",
+        "spy_ret",
+        "beta",
+        "c_in",
+        "c_out",
+        "kind",
+        "after_close",
+        "exit_reason",
+    ]
     tr = pd.DataFrame(rows, columns=cols)
     tr.to_parquet(os.path.join(RD, "trades_long.parquet"), index=False)
     pd.DataFrame(cov, columns=["event_id", "has_minute", "n_minute_bars"]).to_parquet(
-        os.path.join(RD, "minute_coverage.parquet"), index=False)
+        os.path.join(RD, "minute_coverage.parquet"), index=False
+    )
     print(f"trades rows {len(tr)}")
 
 
@@ -148,8 +190,9 @@ def portfolio(tr: pd.DataFrame, panel: DailyPanel, spy_ac, cm: float, end_date):
     t = tr.copy()
     t["c_in"] = t["c_in"] * cm
     t["c_out"] = t["c_out"] * cm
-    res = simulate_portfolio(t, len(panel.cal), spy_ac,
-                             ac_lookup=lambda s: panel.get(s)["ac"])
+    res = simulate_portfolio(
+        t, len(panel.cal), spy_ac, ac_lookup=lambda s: panel.get(s)["ac"]
+    )
     res.index = panel.cal
     return res[res.index < end_date]
 
@@ -169,11 +212,16 @@ def port_summary(res: pd.DataFrame) -> dict:
         return {}
     sh = perf_stats(res["ret_hedged"])
     act = res.dropna(subset=["ret"])
-    s.update({"sharpe_hedged": sh.get("sharpe"), "cagr_hedged": sh.get("cagr"),
-              "turnover_ann": float(act["turnover"].mean() * 252),
-              "avg_pos": float(act["n_pos"].mean()),
-              "avg_gross": float(act["gross"].mean()),
-              "top10w_pnl_share": pnl_top10_weeks(act["ret"])})
+    s.update(
+        {
+            "sharpe_hedged": sh.get("sharpe"),
+            "cagr_hedged": sh.get("cagr"),
+            "turnover_ann": float(act["turnover"].mean() * 252),
+            "avg_pos": float(act["n_pos"].mean()),
+            "avg_gross": float(act["gross"].mean()),
+            "top10w_pnl_share": pnl_top10_weeks(act["ret"]),
+        }
+    )
     return s
 
 
@@ -202,12 +250,20 @@ def stage_analyze() -> None:
         fx = ff[tr["exit_idx"].values[ix]]
         fr[ix] = fx / fe
     bad = ~(np.abs(np.log(fr)) <= 0.10)
-    print(f"dropped {bad.sum()} trade rows ({bad.mean():.2%}) on factor-jump guard; "
-          f"events affected {tr.loc[bad, 'event_id'].nunique()}", flush=True)
+    print(
+        f"dropped {bad.sum()} trade rows ({bad.mean():.2%}) on factor-jump guard; "
+        f"events affected {tr.loc[bad, 'event_id'].nunique()}",
+        flush=True,
+    )
     with open(os.path.join(RES, "latency_dq.json"), "w") as fh:
-        json.dump({"factor_guard_rows": int(bad.sum()),
-                   "factor_guard_events": int(tr.loc[bad, "event_id"].nunique()),
-                   "rows_total": int(len(tr))}, fh)
+        json.dump(
+            {
+                "factor_guard_rows": int(bad.sum()),
+                "factor_guard_events": int(tr.loc[bad, "event_id"].nunique()),
+                "rows_total": int(len(tr)),
+            },
+            fh,
+        )
     tr = tr[~bad]
     tr["sym"] = tr["ticker"]
     # cluster key for t-stats: block of trading days as long as the hold
@@ -232,21 +288,37 @@ def stage_analyze() -> None:
                     net = sub["gross"] - cm * (sub["c_in"] + sub["c_out"])
                     groups = [("all", "all", sub.index)]
                     if split == "IS":
-                        groups += [("session", s, sub.index[sub["session"] == s])
-                                   for s in SESSIONS]
+                        groups += [
+                            ("session", s, sub.index[sub["session"] == s])
+                            for s in SESSIONS
+                        ]
                         for p, a, b in PERIODS:
-                            m = (sub["acceptance_dt"] >= pd.Timestamp(a, tz=ET)) & \
-                                (sub["acceptance_dt"] < pd.Timestamp(b, tz=ET))
+                            m = (sub["acceptance_dt"] >= pd.Timestamp(a, tz=ET)) & (
+                                sub["acceptance_dt"] < pd.Timestamp(b, tz=ET)
+                            )
                             groups.append(("period", p, sub.index[m]))
                     for dim, lab, ix in groups:
                         n_ = net.loc[ix]
                         x = sub.loc[ix]
-                        row = {"rule": rule, "mode": mode, "exit": ex, "cost_mult": cm,
-                               "split": split, "dim": dim, "group": lab,
-                               "fallthrough_share": float((x["kind"] == "open").mean())
-                               if mode.endswith("fall") and len(x) else np.nan}
-                        for nm, ser in [("raw", n_), ("ex", n_ - x["spy_ret"]),
-                                        ("bh", n_ - x["beta"] * x["spy_ret"])]:
+                        row = {
+                            "rule": rule,
+                            "mode": mode,
+                            "exit": ex,
+                            "cost_mult": cm,
+                            "split": split,
+                            "dim": dim,
+                            "group": lab,
+                            "fallthrough_share": (
+                                float((x["kind"] == "open").mean())
+                                if mode.endswith("fall") and len(x)
+                                else np.nan
+                            ),
+                        }
+                        for nm, ser in [
+                            ("raw", n_),
+                            ("ex", n_ - x["spy_ret"]),
+                            ("bh", n_ - x["beta"] * x["spy_ret"]),
+                        ]:
                             st = event_stats(ser, x["week"] if nm == "ex" else None)
                             row.update({f"{nm}_{k}": v for k, v in st.items()})
                         ev_rows.append(row)
@@ -257,10 +329,24 @@ def stage_analyze() -> None:
                 s = port_summary(res)
                 if not s:
                     continue
-                reg.add(rule=rule, mode=mode, exit=ex, cost_mult=cm, subset="all",
-                        sharpe_d=s["sharpe"] / np.sqrt(252), n_obs=s["n_days"])
-                row = {"rule": rule, "mode": mode, "exit": ex, "cost_mult": cm,
-                       "split": "IS", "subset": "all", **s}
+                reg.add(
+                    rule=rule,
+                    mode=mode,
+                    exit=ex,
+                    cost_mult=cm,
+                    subset="all",
+                    sharpe_d=s["sharpe"] / np.sqrt(252),
+                    n_obs=s["n_days"],
+                )
+                row = {
+                    "rule": rule,
+                    "mode": mode,
+                    "exit": ex,
+                    "cost_mult": cm,
+                    "split": "IS",
+                    "subset": "all",
+                    **s,
+                }
                 for p, a, b in PERIODS:
                     rp = res[(res.index >= a) & (res.index < b)]
                     sp = perf_stats(rp["ret"])
@@ -268,15 +354,23 @@ def stage_analyze() -> None:
                     row[f"cagr_{p}"] = sp.get("cagr")
                 port_rows.append(row)
                 if cm == 1:
-                    yr = res.dropna(subset=["ret"]).groupby(res.dropna(subset=["ret"]).index.year)
+                    yr = res.dropna(subset=["ret"]).groupby(
+                        res.dropna(subset=["ret"]).index.year
+                    )
                     for y, gy in yr:
                         ps = perf_stats(gy["ret"])
-                        year_rows.append({"rule": rule, "mode": mode, "exit": ex,
-                                          "year": y,
-                                          "ret": float((1 + gy["ret"]).prod() - 1),
-                                          "ret_hedged": float((1 + gy["ret_hedged"]).prod() - 1),
-                                          "sharpe": ps.get("sharpe"),
-                                          "avg_pos": float(gy["n_pos"].mean())})
+                        year_rows.append(
+                            {
+                                "rule": rule,
+                                "mode": mode,
+                                "exit": ex,
+                                "year": y,
+                                "ret": float((1 + gy["ret"]).prod() - 1),
+                                "ret_hedged": float((1 + gy["ret_hedged"]).prod() - 1),
+                                "sharpe": ps.get("sharpe"),
+                                "avg_pos": float(gy["n_pos"].mean()),
+                            }
+                        )
                 if cm == 1 and ex == HEAD_EXIT:
                     for sess in SESSIONS:
                         si = is_[is_["session"] == sess]
@@ -286,56 +380,105 @@ def stage_analyze() -> None:
                         ss = port_summary(rs)
                         if not ss:
                             continue
-                        reg.add(rule=rule, mode=mode, exit=ex, cost_mult=1,
-                                subset=sess, sharpe_d=ss["sharpe"] / np.sqrt(252),
-                                n_obs=ss["n_days"])
-                        port_rows.append({"rule": rule, "mode": mode, "exit": ex,
-                                          "cost_mult": 1, "split": "IS", "subset": sess,
-                                          **ss})
+                        reg.add(
+                            rule=rule,
+                            mode=mode,
+                            exit=ex,
+                            cost_mult=1,
+                            subset=sess,
+                            sharpe_d=ss["sharpe"] / np.sqrt(252),
+                            n_obs=ss["n_days"],
+                        )
+                        port_rows.append(
+                            {
+                                "rule": rule,
+                                "mode": mode,
+                                "exit": ex,
+                                "cost_mult": 1,
+                                "split": "IS",
+                                "subset": sess,
+                                **ss,
+                            }
+                        )
                 # ---- hold-out portfolio (reported only, not a trial)
                 if cm == 1 and len(ho) >= 3:
                     rh = portfolio(ho, panel, spy_ac, 1, pd.Timestamp("2026-12-03"))
                     rh = rh[rh.index >= HOLDOUT.tz_localize(None)]
                     sh = port_summary(rh) if rh["ret"].notna().sum() >= 20 else {}
                     if sh:
-                        port_rows.append({"rule": rule, "mode": mode, "exit": ex,
-                                          "cost_mult": 1, "split": "HO",
-                                          "subset": "all", **sh})
+                        port_rows.append(
+                            {
+                                "rule": rule,
+                                "mode": mode,
+                                "exit": ex,
+                                "cost_mult": 1,
+                                "split": "HO",
+                                "subset": "all",
+                                **sh,
+                            }
+                        )
     evt = pd.DataFrame(ev_rows)
     prt = pd.DataFrame(port_rows)
     yrs = pd.DataFrame(year_rows)
     regd = pd.DataFrame(reg.rows)
-    for nm, df in [("event_stats", evt), ("portfolio_stats", prt),
-                   ("portfolio_by_year", yrs), ("config_registry", regd)]:
+    for nm, df in [
+        ("event_stats", evt),
+        ("portfolio_stats", prt),
+        ("portfolio_by_year", yrs),
+        ("config_registry", regd),
+    ]:
         df.to_parquet(os.path.join(RES, f"latency_{nm}.parquet"), index=False)
         df.to_csv(os.path.join(RES, f"latency_{nm}.csv"), index=False)
     # ---- deflated Sharpe for the pre-registered headline config
-    head = prt[(prt["rule"] == "r_primary") & (prt["mode"] == HEAD_ENTRY) &
-               (prt["exit"] == HEAD_EXIT) & (prt["cost_mult"] == 1) &
-               (prt["split"] == "IS") & (prt["subset"] == "all")]
+    head = prt[
+        (prt["rule"] == "r_primary")
+        & (prt["mode"] == HEAD_ENTRY)
+        & (prt["exit"] == HEAD_EXIT)
+        & (prt["cost_mult"] == 1)
+        & (prt["split"] == "IS")
+        & (prt["subset"] == "all")
+    ]
     dsr = {}
     if len(head):
         h = head.iloc[0]
-        p, sr0 = deflated_sharpe(h["sharpe"] / np.sqrt(252), regd["sharpe_d"].values,
-                                 int(h["n_days"]), h["skew"], h["kurt"])
+        p, sr0 = deflated_sharpe(
+            h["sharpe"] / np.sqrt(252),
+            regd["sharpe_d"].values,
+            int(h["n_days"]),
+            h["skew"],
+            h["kurt"],
+        )
         best = regd.loc[regd["sharpe_d"].idxmax()]
-        bp, _ = deflated_sharpe(best["sharpe_d"], regd["sharpe_d"].values,
-                                int(best["n_obs"]), 0.0, 3.0)
-        dsr = {"n_trials": int(len(regd)), "headline_sharpe_ann": float(h["sharpe"]),
-               "sr0_ann": sr0 * np.sqrt(252), "dsr_headline": p,
-               "best_trial": best.drop("sharpe_d").to_dict(),
-               "best_sharpe_ann": float(best["sharpe_d"] * np.sqrt(252)),
-               "dsr_best_normal": bp,
-               "trial_sharpe_ann_std": float(regd["sharpe_d"].std() * np.sqrt(252))}
+        bp, _ = deflated_sharpe(
+            best["sharpe_d"], regd["sharpe_d"].values, int(best["n_obs"]), 0.0, 3.0
+        )
+        dsr = {
+            "n_trials": int(len(regd)),
+            "headline_sharpe_ann": float(h["sharpe"]),
+            "sr0_ann": sr0 * np.sqrt(252),
+            "dsr_headline": p,
+            "best_trial": best.drop("sharpe_d").to_dict(),
+            "best_sharpe_ann": float(best["sharpe_d"] * np.sqrt(252)),
+            "dsr_best_normal": bp,
+            "trial_sharpe_ann_std": float(regd["sharpe_d"].std() * np.sqrt(252)),
+        }
         cm1 = regd[regd["cost_mult"] == 1]["sharpe_d"].values
-        p1, s1 = deflated_sharpe(h["sharpe"] / np.sqrt(252), cm1, int(h["n_days"]),
-                                 h["skew"], h["kurt"])
-        dsr.update({"n_trials_cost1": int(len(cm1)), "sr0_ann_cost1": s1 * np.sqrt(252),
-                    "dsr_headline_cost1": p1})
+        p1, s1 = deflated_sharpe(
+            h["sharpe"] / np.sqrt(252), cm1, int(h["n_days"]), h["skew"], h["kurt"]
+        )
+        dsr.update(
+            {
+                "n_trials_cost1": int(len(cm1)),
+                "sr0_ann_cost1": s1 * np.sqrt(252),
+                "dsr_headline_cost1": p1,
+            }
+        )
     with open(os.path.join(RES, "latency_dsr.json"), "w") as fh:
         json.dump(dsr, fh, indent=2, default=str)
     print(json.dumps(dsr, indent=2, default=str))
-    pd.DataFrame(cov_rows).to_csv(os.path.join(RES, "latency_rule_counts.csv"), index=False)
+    pd.DataFrame(cov_rows).to_csv(
+        os.path.join(RES, "latency_rule_counts.csv"), index=False
+    )
     car_path(ev, panel, ok_ids)
 
 
@@ -364,6 +507,7 @@ def _adj_px_at(b, t, d: dict, pos: dict) -> float:
 
 def car_path(ev: pd.DataFrame, panel: DailyPanel, ok_ids: set) -> None:
     from src.research.backtest_v2 import close_min, next_rth_open_idx
+
     er = rule_events(ev, "r_primary")
     er = er[er["event_id"].isin(ok_ids)]
     spy = panel.get("SPY")
@@ -398,8 +542,11 @@ def car_path(ev: pd.DataFrame, panel: DailyPanel, ok_ids: set) -> None:
                 f0, sf0 = d["factor"][f0_day], spy["factor"][f0_day]
             if not (np.isfinite(p0) and np.isfinite(s0)):
                 continue
-            rec = {"event_id": r.event_id, "session": r.session,
-                   "is_holdout": t0 >= HOLDOUT}
+            rec = {
+                "event_id": r.event_id,
+                "session": r.session,
+                "is_holdout": t0 >= HOLDOUT,
+            }
             e, se = p0 * f0, s0 * sf0
             for m in CAR_MIN:
                 tm = t0 + pd.Timedelta(minutes=m)
@@ -410,8 +557,11 @@ def car_path(ev: pd.DataFrame, panel: DailyPanel, ok_ids: set) -> None:
                 rec[f"m{m}"] = (p / e - 1) - (s / se - 1)
             j1 = next_rth_open_idx(t0, cal)
             # first close strictly after acceptance (early closes respected)
-            jc = panel.pos[day] if (day in panel.pos and
-                                    t0.hour * 60 + t0.minute < close_min(day)) else j1
+            jc = (
+                panel.pos[day]
+                if (day in panel.pos and t0.hour * 60 + t0.minute < close_min(day))
+                else j1
+            )
             if jc + 21 > last_idx or j1 > last_idx:
                 continue
             rec["next_open"] = (d["ao"][j1] / e - 1) - (spy["ao"][j1] / se - 1)
@@ -421,20 +571,52 @@ def car_path(ev: pd.DataFrame, panel: DailyPanel, ok_ids: set) -> None:
             out.append(rec)
     car = pd.DataFrame(out)
     car.to_parquet(os.path.join(RES, "latency_car_events.parquet"), index=False)
-    cols = [c for c in car.columns if c.startswith("m") or c == "next_open"
-            or c.startswith("day")]
+    cols = [
+        c
+        for c in car.columns
+        if c.startswith("m") or c == "next_open" or c.startswith("day")
+    ]
     rows = []
     for (ho, sess), g in car.groupby(["is_holdout", "session"]):
-        rows.append({"split": "HO" if ho else "IS", "session": sess, "n": len(g),
-                     **{c: g[c].mean() * 1e4 for c in cols}})
+        rows.append(
+            {
+                "split": "HO" if ho else "IS",
+                "session": sess,
+                "n": len(g),
+                **{c: g[c].mean() * 1e4 for c in cols},
+            }
+        )
     for ho, g in car.groupby("is_holdout"):
-        rows.append({"split": "HO" if ho else "IS", "session": "all", "n": len(g),
-                     **{c: g[c].mean() * 1e4 for c in cols}})
+        rows.append(
+            {
+                "split": "HO" if ho else "IS",
+                "session": "all",
+                "n": len(g),
+                **{c: g[c].mean() * 1e4 for c in cols},
+            }
+        )
     tab = pd.DataFrame(rows)
     tab.to_csv(os.path.join(RES, "latency_car_path.csv"), index=False)
     tab.to_parquet(os.path.join(RES, "latency_car_path.parquet"), index=False)
-    print(tab[["split", "session", "n", "m0", "m5", "m60", "m390", "next_open",
-               "day1", "day5", "day21"]].round(1).to_string())
+    print(
+        tab[
+            [
+                "split",
+                "session",
+                "n",
+                "m0",
+                "m5",
+                "m60",
+                "m390",
+                "next_open",
+                "day1",
+                "day5",
+                "day21",
+            ]
+        ]
+        .round(1)
+        .to_string()
+    )
 
 
 if __name__ == "__main__":

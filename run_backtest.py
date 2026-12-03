@@ -121,10 +121,18 @@ def main() -> int:
                 adv, on=["Ticker", "Filing Date"], how="left"
             )
         n_liquid = (
-            (pd.to_numeric(test_features_df.get("Price"), errors="coerce") >= config.LIQUID_PRICE_MIN)
-            & (pd.to_numeric(test_features_df.get("adv"), errors="coerce") >= config.LIQUID_ADV_MIN)
+            (
+                pd.to_numeric(test_features_df.get("Price"), errors="coerce")
+                >= config.LIQUID_PRICE_MIN
+            )
+            & (
+                pd.to_numeric(test_features_df.get("adv"), errors="coerce")
+                >= config.LIQUID_ADV_MIN
+            )
         ).sum()
-        print(f"  Liquid universe: {n_liquid} of {len(test_features_df)} test events tradeable")
+        print(
+            f"  Liquid universe: {n_liquid} of {len(test_features_df)} test events tradeable"
+        )
 
     report = run_all(
         strategies=config.STRATEGY_GRID,

@@ -57,7 +57,8 @@ class DailyPanel:
             out["a" + k] = a[k].to_numpy(dtype=float)
         out["factor"] = out["ac"] / out["rc"]
         out["dollar_vol"] = out["rv"] * np.where(
-            np.isfinite(out["rvw"]), out["rvw"], out["rc"])
+            np.isfinite(out["rvw"]), out["rvw"], out["rc"]
+        )
         for k in ("rh", "rl", "rv", "rvw"):
             del out[k]
         if cache:
@@ -77,22 +78,29 @@ class DailyPanel:
         if j < 0:
             return np.nan, np.nan
         lo = max(0, j - lookback + 1)
-        dv = d["dollar_vol"][lo:j + 1]
-        c = d["rc"][lo:j + 1]
+        dv = d["dollar_vol"][lo : j + 1]
+        c = d["rc"][lo : j + 1]
         ok = np.isfinite(dv)
         if ok.sum() < 15 or not np.isfinite(c[-1]):
             return np.nan, np.nan
         return float(c[-1]), float(np.nanmedian(dv))
 
-    def beta_before(self, sym: str, day, spy: dict, lookback: int = 120,
-                    shrink: float = 0.5, min_obs: int = 60) -> float:
+    def beta_before(
+        self,
+        sym: str,
+        day,
+        spy: dict,
+        lookback: int = 120,
+        shrink: float = 0.5,
+        min_obs: int = 60,
+    ) -> float:
         d = self.get(sym)
         j = self.td_before(day)
         if d is None or j < 2:
             return 1.0
         lo = max(1, j - lookback + 1)
-        rs = d["ac"][lo:j + 1] / d["ac"][lo - 1:j] - 1
-        rm = spy["ac"][lo:j + 1] / spy["ac"][lo - 1:j] - 1
+        rs = d["ac"][lo : j + 1] / d["ac"][lo - 1 : j] - 1
+        rm = spy["ac"][lo : j + 1] / spy["ac"][lo - 1 : j] - 1
         ok = np.isfinite(rs) & np.isfinite(rm)
         if ok.sum() < min_obs:
             return 1.0

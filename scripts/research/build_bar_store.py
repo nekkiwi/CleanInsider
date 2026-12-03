@@ -26,9 +26,13 @@ def oi_rows() -> pd.DataFrame:
     if os.path.exists(fp):
         return pd.read_parquet(fp)
     from src.research.openinsider_rows import clean_rows
+
     d = os.path.join("data", "raw", "oi_months")
-    fr = [pd.read_parquet(os.path.join(d, f)) for f in sorted(os.listdir(d))
-          if f.endswith(".parquet")]
+    fr = [
+        pd.read_parquet(os.path.join(d, f))
+        for f in sorted(os.listdir(d))
+        if f.endswith(".parquet")
+    ]
     return clean_rows(pd.concat([f for f in fr if len(f)], ignore_index=True))
 
 
@@ -36,8 +40,10 @@ def main(mode: str) -> None:
     client = AlpacaBars()
     if mode == "daily":
         df = oi_rows()
-        df = df[(df["acceptance_dt"] >= pd.Timestamp("2015-12-01", tz="America/New_York"))
-                & (df["price"] >= 5)]
+        df = df[
+            (df["acceptance_dt"] >= pd.Timestamp("2015-12-01", tz="America/New_York"))
+            & (df["price"] >= 5)
+        ]
         syms = sorted(set(df["ticker"].dropna()) | {"SPY"})
         syms = [s for s in syms if s and s.replace(".", "").isalnum()]
         print(f"{len(syms)} candidate symbols", flush=True)
@@ -47,8 +53,10 @@ def main(mode: str) -> None:
     elif mode == "minute":
         ev = pd.read_parquet(os.path.join("data", "research", "events.parquet"))
         ev = ev[ev["liquid"] & (ev["acc_date"] >= pd.Timestamp("2016-01-04"))]
-        day_syms = {d: s | {"SPY"} for d, s in
-                    ev.groupby("acc_date")["ticker"].apply(set).to_dict().items()}
+        day_syms = {
+            d: s | {"SPY"}
+            for d, s in ev.groupby("acc_date")["ticker"].apply(set).to_dict().items()
+        }
         nxt = ev.groupby("acc_date")["next_td"].first().to_dict()
         print(f"{len(ev)} liquid events on {len(day_syms)} days", flush=True)
         fetch_minute(day_syms, nxt, client=client)

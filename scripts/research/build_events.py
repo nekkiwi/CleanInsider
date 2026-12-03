@@ -51,15 +51,19 @@ def main() -> None:
     ev["adv20"] = adv
     # amended filings (4/A, OpenInsider flag 'A') re-report old trades: never triggers
     ev["amended"] = ev["x_flags"].fillna("").str.contains("A")
-    ev["liquid"] = (ev["px_prev"] >= MIN_PRICE) & (ev["adv20"] >= MIN_ADV) & ~ev["amended"]
+    ev["liquid"] = (
+        (ev["px_prev"] >= MIN_PRICE) & (ev["adv20"] >= MIN_ADV) & ~ev["amended"]
+    )
     ev["r_primary"] = ev["liquid"] & ev["ceo_cfo"] & (ev["cluster"] >= 2)
     ev["r_liquid_all"] = ev["liquid"]
     ev["r_liquid_ceocfo"] = ev["liquid"] & ev["ceo_cfo"]
     ev["r_liquid_cluster2"] = ev["liquid"] & (ev["cluster"] >= 2)
     ev["event_id"] = np.arange(len(ev))
     ev.to_parquet(os.path.join(OUT_DIR, "events.parquet"), index=False)
-    print(f"events >=2016: {len(ev)}  with bars: {has_bars.sum()}  liquid: "
-          f"{ev['liquid'].sum()}")
+    print(
+        f"events >=2016: {len(ev)}  with bars: {has_bars.sum()}  liquid: "
+        f"{ev['liquid'].sum()}"
+    )
     for c in ["r_primary", "r_liquid_all", "r_liquid_ceocfo", "r_liquid_cluster2"]:
         print(c, int(ev[c].sum()))
     print(ev[ev["liquid"]].groupby("session").size().to_string())
@@ -70,7 +74,7 @@ def _liq(panel: DailyPanel, d: dict, day, lookback: int = 20):
     if j < 0:
         return np.nan, np.nan
     lo = max(0, j - lookback + 1)
-    dv, c = d["dollar_vol"][lo:j + 1], d["rc"][lo:j + 1]
+    dv, c = d["dollar_vol"][lo : j + 1], d["rc"][lo : j + 1]
     if np.isfinite(dv).sum() < 15 or not np.isfinite(c[-1]):
         return np.nan, np.nan
     return float(c[-1]), float(np.nanmedian(dv))

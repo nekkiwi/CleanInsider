@@ -51,8 +51,14 @@ def main() -> None:
     df = clean_rows(raw)
     n0 = len(df)
     df = df.drop_duplicates(
-        subset=["accession", "ticker", "insider_cik", "trade_date_raw", "qty_raw",
-                "price_raw"]
+        subset=[
+            "accession",
+            "ticker",
+            "insider_cik",
+            "trade_date_raw",
+            "qty_raw",
+            "price_raw",
+        ]
     )
     df = df[df["trade_type"].str.startswith("P")]
     df = df.sort_values("acceptance_dt").reset_index(drop=True)

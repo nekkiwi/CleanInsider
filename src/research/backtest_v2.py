@@ -33,13 +33,35 @@ MIN_WINDOW_DOLLARS = 100_000.0
 
 # NYSE scheduled 13:00 early closes 2016-2026 (day after Thanksgiving, Jul 3,
 # Christmas Eve when they are trading days).
-EARLY_CLOSES = frozenset(pd.to_datetime([
-    "2016-11-25", "2017-07-03", "2017-11-24", "2018-07-03", "2018-11-23",
-    "2018-12-24", "2019-07-03", "2019-11-29", "2019-12-24", "2020-11-27",
-    "2020-12-24", "2021-11-26", "2022-11-25", "2023-07-03", "2023-11-24",
-    "2024-07-03", "2024-11-29", "2024-12-24", "2025-07-03", "2025-11-28",
-    "2025-12-24", "2026-11-27", "2026-12-24",
-]))
+EARLY_CLOSES = frozenset(
+    pd.to_datetime(
+        [
+            "2016-11-25",
+            "2017-07-03",
+            "2017-11-24",
+            "2018-07-03",
+            "2018-11-23",
+            "2018-12-24",
+            "2019-07-03",
+            "2019-11-29",
+            "2019-12-24",
+            "2020-11-27",
+            "2020-12-24",
+            "2021-11-26",
+            "2022-11-25",
+            "2023-07-03",
+            "2023-11-24",
+            "2024-07-03",
+            "2024-11-29",
+            "2024-12-24",
+            "2025-07-03",
+            "2025-11-28",
+            "2025-12-24",
+            "2026-11-27",
+            "2026-12-24",
+        ]
+    )
+)
 
 
 def close_min(day) -> int:
@@ -71,18 +93,24 @@ def next_rth_open_idx(ts: pd.Timestamp, cal: pd.DatetimeIndex) -> int:
 # ---------------------------------------------------------------- entry rules
 @dataclass
 class Fill:
-    price: float          # raw price
-    day_idx: int          # trading-day index of the fill date
-    ts: pd.Timestamp      # fill decision/representative time
-    cost: float           # one-way cost (before multiplier)
-    kind: str             # 'rth' | 'ext' | 'open' | 'close'
-    pre_rth: bool         # fill strictly before that day's 09:30 open
-    after_close: bool     # fill at/after that day's 16:00 close
+    price: float  # raw price
+    day_idx: int  # trading-day index of the fill date
+    ts: pd.Timestamp  # fill decision/representative time
+    cost: float  # one-way cost (before multiplier)
+    kind: str  # 'rth' | 'ext' | 'open' | 'close'
+    pre_rth: bool  # fill strictly before that day's 09:30 open
+    after_close: bool  # fill at/after that day's 16:00 close
 
 
-def vwap_entry(bars: pd.DataFrame, t_acc: pd.Timestamp, delay_min: int,
-               cal_pos: dict, min_dollars: float = MIN_WINDOW_DOLLARS,
-               win: int = WIN_MIN, gate: str = "window") -> Fill | None:
+def vwap_entry(
+    bars: pd.DataFrame,
+    t_acc: pd.Timestamp,
+    delay_min: int,
+    cal_pos: dict,
+    min_dollars: float = MIN_WINDOW_DOLLARS,
+    win: int = WIN_MIN,
+    gate: str = "window",
+) -> Fill | None:
     """VWAP of 1-min bars starting in [ceil(t+d), ceil(t+d)+win).
 
     `bars`: one symbol, columns t (ET), v, vw, sorted by t. Returns None if the
@@ -97,7 +125,9 @@ def vwap_entry(bars: pd.DataFrame, t_acc: pd.Timestamp, delay_min: int,
     day = start.tz_localize(None).normalize()
     if day not in cal_pos:
         return None
-    if _mins(start) < 240 or (_mins(end) > 1200 or end.normalize() != start.normalize()):
+    if _mins(start) < 240 or (
+        _mins(end) > 1200 or end.normalize() != start.normalize()
+    ):
         return None
     if bars is None or len(bars) == 0:
         return None
@@ -113,8 +143,11 @@ def vwap_entry(bars: pd.DataFrame, t_acc: pd.Timestamp, delay_min: int,
     if gate == "prior":
         plo = bars["t"].searchsorted(start - pd.Timedelta(minutes=win), "left")
         pw = bars.iloc[plo:lo]
-        pd_ = float((pw["vw"].to_numpy(float) * pw["v"].to_numpy(float))[
-            np.isfinite(pw["vw"].to_numpy(float))].sum())
+        pd_ = float(
+            (pw["vw"].to_numpy(float) * pw["v"].to_numpy(float))[
+                np.isfinite(pw["vw"].to_numpy(float))
+            ].sum()
+        )
         if pd_ < min_dollars or dollars <= 0:
             return None
     elif dollars < min_dollars:
@@ -122,8 +155,15 @@ def vwap_entry(bars: pd.DataFrame, t_acc: pd.Timestamp, delay_min: int,
     price = dollars / float(v[ok].sum())
     cm = close_min(day)
     rth = _mins(start) >= 570 and _mins(end) <= cm
-    return Fill(price, cal_pos[day], start, RTH_COST if rth else EXT_COST,
-                "rth" if rth else "ext", _mins(start) < 570, _mins(start) >= cm)
+    return Fill(
+        price,
+        cal_pos[day],
+        start,
+        RTH_COST if rth else EXT_COST,
+        "rth" if rth else "ext",
+        _mins(start) < 570,
+        _mins(start) >= cm,
+    )
 
 
 def open_entry(idx: int, d: dict, cal: pd.DatetimeIndex) -> Fill | None:
@@ -136,7 +176,9 @@ def open_entry(idx: int, d: dict, cal: pd.DatetimeIndex) -> Fill | None:
 def close_entry(idx: int, d: dict, cal: pd.DatetimeIndex) -> Fill | None:
     if idx >= len(cal) or not np.isfinite(d["rc"][idx]):
         return None
-    ts = pd.Timestamp(cal[idx]).tz_localize(ET) + pd.Timedelta(minutes=close_min(cal[idx]))
+    ts = pd.Timestamp(cal[idx]).tz_localize(ET) + pd.Timedelta(
+        minutes=close_min(cal[idx])
+    )
     return Fill(float(d["rc"][idx]), idx, ts, RTH_COST, "close", False, True)
 
 
@@ -150,8 +192,14 @@ def entry_modes() -> list[str]:
     return m + ["same_close", "next_open", "next_close"]
 
 
-def compute_entry(mode: str, t_acc: pd.Timestamp, bars: pd.DataFrame | None, d: dict,
-                  cal: pd.DatetimeIndex, cal_pos: dict) -> Fill | None:
+def compute_entry(
+    mode: str,
+    t_acc: pd.Timestamp,
+    bars: pd.DataFrame | None,
+    d: dict,
+    cal: pd.DatetimeIndex,
+    cal_pos: dict,
+) -> Fill | None:
     if mode == "same_close":
         day = t_acc.tz_localize(None).normalize()
         if day not in cal_pos or _mins(t_acc) >= close_min(day) - 5:
@@ -163,11 +211,14 @@ def compute_entry(mode: str, t_acc: pd.Timestamp, bars: pd.DataFrame | None, d: 
         return close_entry(next_rth_open_idx(t_acc, cal), d, cal)
     dl, var = mode[1:].split("_")
     dl = int(dl)
-    f = vwap_entry(bars, t_acc, dl, cal_pos,
-                   gate="prior" if var.startswith("p") else "window")
+    f = vwap_entry(
+        bars, t_acc, dl, cal_pos, gate="prior" if var.startswith("p") else "window"
+    )
     if f is not None or var.endswith("skip"):
         return f
-    window_end = ceil_minute(t_acc + pd.Timedelta(minutes=dl)) + pd.Timedelta(minutes=WIN_MIN)
+    window_end = ceil_minute(t_acc + pd.Timedelta(minutes=dl)) + pd.Timedelta(
+        minutes=WIN_MIN
+    )
     return open_entry(next_rth_open_idx(window_end, cal), d, cal)
 
 
@@ -192,9 +243,16 @@ def fixed_exit(fill: Fill, d: dict, hold: int, last_idx: int):
     return j, px
 
 
-def tpsl_exit(fill: Fill, d: dict, last_idx: int, tp: float = 0.05, sl: float = -0.05,
-              max_days: int = 5, rem_hi: float | None = None,
-              rem_lo: float | None = None):
+def tpsl_exit(
+    fill: Fill,
+    d: dict,
+    last_idx: int,
+    tp: float = 0.05,
+    sl: float = -0.05,
+    max_days: int = 5,
+    rem_hi: float | None = None,
+    rem_lo: float | None = None,
+):
     """Conservative TP/SL on daily bars (adjusted units).
 
     * day order: entry day (if entered pre-open: full bar incl. open gap; if entered at
@@ -255,9 +313,14 @@ def rth_remainder(bars: pd.DataFrame | None, fill: Fill):
 
 
 # ---------------------------------------------------------------- portfolio sim
-def simulate_portfolio(trades: pd.DataFrame, n_days: int, spy_ac: np.ndarray,
-                       slot: float = 0.10, gross_cap: float = 1.0,
-                       ac_lookup=None) -> pd.DataFrame:
+def simulate_portfolio(
+    trades: pd.DataFrame,
+    n_days: int,
+    spy_ac: np.ndarray,
+    slot: float = 0.10,
+    gross_cap: float = 1.0,
+    ac_lookup=None,
+) -> pd.DataFrame:
     """Daily MTM slot portfolio.
 
     trades columns: entry_idx, entry_ts, exit_idx, e_adj (adjusted entry px),
@@ -288,10 +351,18 @@ def simulate_portfolio(trades: pd.DataFrame, n_days: int, spy_ac: np.ndarray,
                 continue
             cash -= alloc
             sh = alloc / (r.e_adj * (1 + r.c_in))
-            pos.append({"sh": sh, "val": sh * r.e_adj, "exit": int(r.exit_idx),
-                        "x": r.x_adj, "c_out": r.c_out, "ac": ac_lookup(r.sym),
-                        "ac_ok_from": t + (1 if r.after_close else 0),
-                        "beta": r.beta})
+            pos.append(
+                {
+                    "sh": sh,
+                    "val": sh * r.e_adj,
+                    "exit": int(r.exit_idx),
+                    "x": r.x_adj,
+                    "c_out": r.c_out,
+                    "ac": ac_lookup(r.sym),
+                    "ac_ok_from": t + (1 if r.after_close else 0),
+                    "beta": r.beta,
+                }
+            )
             traded += alloc
         keep = []
         for p in pos:
@@ -311,7 +382,9 @@ def simulate_portfolio(trades: pd.DataFrame, n_days: int, spy_ac: np.ndarray,
         rh = ret - hedge_w * (spy_r[t] if np.isfinite(spy_r[t]) else 0.0)
         out[t] = [ret, rh, sum(p["val"] for p in pos) / eq, len(pos), traded / eq_prev]
         eq_prev = eq
-    return pd.DataFrame(out, columns=["ret", "ret_hedged", "gross", "n_pos", "turnover"])
+    return pd.DataFrame(
+        out, columns=["ret", "ret_hedged", "gross", "n_pos", "turnover"]
+    )
 
 
 # ---------------------------------------------------------------- metrics
@@ -325,11 +398,22 @@ def perf_stats(ret: pd.Series, dates: pd.DatetimeIndex | None = None) -> dict:
     vol = r.std(ddof=1) * math.sqrt(252)
     sharpe = r.mean() / r.std(ddof=1) * math.sqrt(252) if r.std() > 0 else np.nan
     dn = r[r < 0]
-    sortino = r.mean() / math.sqrt((dn ** 2).sum() / len(r)) * math.sqrt(252) if len(dn) else np.nan
+    sortino = (
+        r.mean() / math.sqrt((dn**2).sum() / len(r)) * math.sqrt(252)
+        if len(dn)
+        else np.nan
+    )
     mdd = float((eq / eq.cummax() - 1).min())
-    return {"cagr": cagr, "vol": vol, "sharpe": sharpe, "sortino": sortino,
-            "maxdd": mdd, "n_days": len(r), "skew": float(stats.skew(r)),
-            "kurt": float(stats.kurtosis(r, fisher=False))}
+    return {
+        "cagr": cagr,
+        "vol": vol,
+        "sharpe": sharpe,
+        "sortino": sortino,
+        "maxdd": mdd,
+        "n_days": len(r),
+        "skew": float(stats.skew(r)),
+        "kurt": float(stats.kurtosis(r, fisher=False)),
+    }
 
 
 def event_stats(x: pd.Series, week: pd.Series | None = None) -> dict:
@@ -338,20 +422,25 @@ def event_stats(x: pd.Series, week: pd.Series | None = None) -> dict:
     if n < 2:
         return {"n": n}
     sd = x.std(ddof=1)
-    out = {"n": n, "mean_bps": x.mean() * 1e4, "median_bps": x.median() * 1e4,
-           "t": x.mean() / (sd / math.sqrt(n)) if sd > 0 else np.nan,
-           "hit": float((x > 0).mean())}
+    out = {
+        "n": n,
+        "mean_bps": x.mean() * 1e4,
+        "median_bps": x.median() * 1e4,
+        "t": x.mean() / (sd / math.sqrt(n)) if sd > 0 else np.nan,
+        "hit": float((x > 0).mean()),
+    }
     if week is not None:
         # cluster-robust t (weekly clusters of entry dates)
         resid = x - x.mean()
         s = resid.groupby(week.loc[x.index]).sum()
-        var = (s ** 2).sum() / n ** 2
+        var = (s**2).sum() / n**2
         out["t_cl"] = x.mean() / math.sqrt(var) if var > 0 else np.nan
     return out
 
 
-def deflated_sharpe(sr: float, sr_trials: np.ndarray, n_obs: int, skew: float,
-                    kurt: float) -> tuple[float, float]:
+def deflated_sharpe(
+    sr: float, sr_trials: np.ndarray, n_obs: int, skew: float, kurt: float
+) -> tuple[float, float]:
     """Bailey & Lopez de Prado DSR. All Sharpe ratios in per-period (daily) units.
     Returns (DSR probability, expected max SR under the null, per-period)."""
     sr_trials = np.asarray(sr_trials, float)
@@ -362,6 +451,6 @@ def deflated_sharpe(sr: float, sr_trials: np.ndarray, n_obs: int, skew: float,
     z1 = stats.norm.ppf(1 - 1.0 / n)
     z2 = stats.norm.ppf(1 - 1.0 / (n * math.e))
     sr0 = math.sqrt(v) * ((1 - g) * z1 + g * z2)
-    den = math.sqrt(max(1e-12, 1 - skew * sr + (kurt - 1) / 4.0 * sr ** 2))
+    den = math.sqrt(max(1e-12, 1 - skew * sr + (kurt - 1) / 4.0 * sr**2))
     z = (sr - sr0) * math.sqrt(n_obs - 1) / den
     return float(stats.norm.cdf(z)), float(sr0)
