@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+<title>Latest Filings - synthetic edge cases</title>
+<updated>2026-12-03T10:10:00-05:00</updated>
+<entry>
+<title>4/A - Amended Filer (0000000101) (Reporting)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/101/000000010126000001/0000000101-26-000001-index.htm"/>
+<summary type="html"> &lt;b&gt;Filed:&lt;/b&gt; 2026-12-03 &lt;b&gt;AccNo:&lt;/b&gt; 0000000101-26-000001 &lt;b&gt;Size:&lt;/b&gt; 5 KB</summary>
+<updated>2026-12-03T10:09:00-05:00</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="4/A"/>
+<id>urn:tag:sec.gov,2008:accession-number=0000000101-26-000001</id>
+</entry><entry>
+<title>4 - Foo Corp (0000000202) (Issuer)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/202/000000030326000002/0000000303-26-000002-index.htm"/>
+<summary type="html"> &lt;b&gt;Filed:&lt;/b&gt; 2026-12-03 &lt;b&gt;AccNo:&lt;/b&gt; 0000000303-26-000002 &lt;b&gt;Size:&lt;/b&gt; 5 KB</summary>
+<updated>2026-12-03T10:05:00-05:00</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="4"/>
+<id>urn:tag:sec.gov,2008:accession-number=0000000303-26-000002</id>
+</entry><entry>
+<title>4 - Bar Person (0000000303) (Reporting)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/303/000000030326000002/0000000303-26-000002-index.htm"/>
+<summary type="html"> &lt;b&gt;Filed:&lt;/b&gt; 2026-12-03 &lt;b&gt;AccNo:&lt;/b&gt; 0000000303-26-000002 &lt;b&gt;Size:&lt;/b&gt; 5 KB</summary>
+<updated>2026-12-03T10:05:00-05:00</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="4"/>
+<id>urn:tag:sec.gov,2008:accession-number=0000000303-26-000002</id>
+</entry><entry>
+<title>40-F - Northern Corp (0000000404) (Filer)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/404/000000040426000003/0000000404-26-000003-index.htm"/>
+<summary type="html"> &lt;b&gt;Filed:&lt;/b&gt; 2026-12-03 &lt;b&gt;AccNo:&lt;/b&gt; 0000000404-26-000003 &lt;b&gt;Size:&lt;/b&gt; 900 KB</summary>
+<updated>2026-12-03T10:04:00-05:00</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="40-F"/>
+<id>urn:tag:sec.gov,2008:accession-number=0000000404-26-000003</id>
+</entry><entry>
+<title>4 - No Link Filer (0000000505) (Reporting)</title>
+<summary type="html"> &lt;b&gt;AccNo:&lt;/b&gt; 0000000505-26-000004</summary>
+<updated>2026-12-03T10:03:30-05:00</updated>
+</entry><entry>
+<title>4 - Baz Inc (0000000606) (Issuer)</title>
+<link rel="alternate" type="text/html" href="/Archives/edgar/data/606/000000060626000005/0000000606-26-000005-index.htm"/>
+<updated>2026-12-03T10:01:00-05:00</updated>
+</entry><entry>
+<title>4 - Bad Timestamp (0000000707) (Reporting)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/707/000000070726000006/0000000707-26-000006-index.htm"/>
+<updated>not-a-date</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="4"/>
+</entry><entry>
+<title>4 - Qux Holdings (0000000808) (Issuer)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/808/000000080826000007/0000000808-26-000007-index.htm"/>
+<summary type="html"> &lt;b&gt;Filed:&lt;/b&gt; 2026-12-03 &lt;b&gt;AccNo:&lt;/b&gt; 0000000808-26-000007 &lt;b&gt;Size:&lt;/b&gt; 5 KB</summary>
+<updated>2026-12-03T15:03:00Z</updated>
+<category scheme="https://www.sec.gov/" label="form type" term="4"/>
+<id>urn:tag:sec.gov,2008:accession-number=0000000808-26-000007</id>
+</entry>
+</feed>
