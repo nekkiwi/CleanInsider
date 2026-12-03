@@ -464,6 +464,10 @@ def test_rejected_oco_is_reattached_with_new_id(tmp_path):
     assert env.store.get_order(client_order_id(ACC1, "protect")).status == "rejected"
     env.clock.advance(seconds=20)
     env.daemon.tick()
+    # H3: time-based backoff (not a 5 s hot loop) between protection attempts
+    assert not [r for r in env.broker.submitted if r.order_class == "oco"]
+    env.clock.advance(seconds=80)
+    env.daemon.tick()
     oco = [r for r in env.broker.submitted if r.order_class == "oco"]
     assert [r.client_order_id[-2:] for r in oco] == ["p1"]
     assert env.store.get_position(coid).protect_client_order_id.endswith("-p1")
@@ -566,19 +570,25 @@ def test_no_polling_outside_window_or_on_holiday(tmp_path):
 
 
 def test_max_runtime_and_lease(tmp_path):
+    from src.live.control import FileControlPlane, acquire_lease
+
     env = make_env(tmp_path, et(2026, 12, 1, 11, 0))
     env.daemon.max_runtime = parse_duration("1m")
     env.daemon._sleep = lambda s: env.clock.advance(seconds=s)
     assert env.daemon.run() == 0
-    assert env.store.lease_holder("trader", env.clock.now()) is None  # released
+    plane = FileControlPlane(tmp_path / "control.json")
+    st = plane.read()
+    assert st.lease is None and st.lease_released_at is not None  # released
     # a second instance cannot start while another holds a live lease
-    env.store.acquire_lease("trader", "other", 3600, env.clock.now())
+    now = env.clock.now()
+    plane.update(lambda s: acquire_lease(s, "other", 3600, now), "test")
     other = env.restart()
-    other.cfg = env.cfg
     other.daemon.cfg = env.cfg.model_copy(
         update={"state_sync": env.cfg.state_sync.model_copy(update={"lease_wait_s": 0})}
     )
     assert other.daemon.run() == 3
+    assert "Lease held by another instance" in other.notifier.titles()
+    assert not other.broker.submitted
 
 
 def test_parse_duration():

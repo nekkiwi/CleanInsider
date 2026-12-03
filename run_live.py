@@ -22,10 +22,22 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
 from src.live.config import LiveConfig, assert_trading_mode_allowed, load_config
+from src.live.control import (
+    ControlError,
+    ControlState,
+    make_control_plane,
+    request_flatten,
+    reset_kill,
+)
 from src.live.logging_setup import setup_logging
 from src.live.market_calendar import ET, MarketCalendar, SystemClock
-from src.live.notify import RateLimitedNotifier, notifier_from_env
-from src.live.state_sync import make_state_sync
+from src.live.notify import (
+    RateLimitedNotifier,
+    Severity,
+    alert_error,
+    notifier_from_env,
+)
+from src.live.state_sync import StateSyncError, make_state_sync
 from src.live.store import Store
 
 log = logging.getLogger("run_live")
@@ -54,23 +66,49 @@ def _broker(cfg: LiveConfig):
 
 
 def cmd_run(cfg: LiveConfig, args: argparse.Namespace) -> int:
-    from src.live.daemon import LiveDaemon, parse_duration
+    from src.live.daemon import (
+        LiveDaemon,
+        acquire_control_lease,
+        default_holder_id,
+        parse_duration,
+    )
     from src.live.edgar_feed import EdgarClient, EdgarPoller
     from src.live.market_data import AlpacaMarketData
 
     assert_trading_mode_allowed(cfg)
     max_rt = parse_duration(args.max_runtime) if args.max_runtime else None
+    notifier = RateLimitedNotifier(notifier_from_env())
+    clock = SystemClock()
+    control = make_control_plane(cfg.state_sync, cfg.storage.db_path)
+    holder = default_holder_id()
+    # 1) lease FIRST (cross-host, outside the DB), 2) then pull state: the
+    # previous holder pushes its final snapshot before releasing the lease.
+    if (
+        acquire_control_lease(
+            control,
+            holder,
+            cfg.state_sync.lease_ttl_s,
+            cfg.state_sync.lease_wait_s,
+            clock,
+            _sleep,
+            notifier,
+        )
+        is None
+    ):
+        return 3
     sync = make_state_sync(cfg.state_sync, cfg.storage.db_path)
     try:
-        restored = sync.pull()
+        restored = sync.pull()  # False only when the state branch does not exist
         log.info("state pull", extra={"restored": restored})
-    except Exception as e:  # noqa: BLE001 - lost state is recoverable via reconcile
-        log.error(
-            "state pull failed; starting from local/empty state",
-            extra={"error": str(e)},
+    except StateSyncError as e:
+        # never trade on (and later push over) a state we could not read
+        log.critical("state pull failed; aborting startup", extra={"error": str(e)})
+        notifier.send(
+            alert_error("state pull failed; daemon NOT started", e, Severity.CRITICAL)
         )
+        _release(control, holder)
+        return 4
     store = Store(cfg.storage.db_path)
-    notifier = RateLimitedNotifier(notifier_from_env())
     k, s = _keys()
     client = EdgarClient(cfg.sec.user_agent, max_per_second=cfg.sec.max_requests_per_s)
     poller = EdgarPoller(client, is_known=store.has_filing, feed_url=cfg.sec.feed_url)
@@ -81,11 +119,14 @@ def cmd_run(cfg: LiveConfig, args: argparse.Namespace) -> int:
         AlpacaMarketData(k, s),
         poller,
         notifier,
-        SystemClock(),
+        clock,
         MarketCalendar(),
         state_sync=sync,
+        holder_id=holder,
         max_runtime=max_rt,
         exit_when_done=args.exit_when_done,
+        control=control,
+        lease_held=True,
     )
     signal.signal(signal.SIGINT, daemon.request_stop)
     if hasattr(signal, "SIGTERM"):
@@ -94,6 +135,25 @@ def cmd_run(cfg: LiveConfig, args: argparse.Namespace) -> int:
         return daemon.run()
     finally:
         store.close()
+
+
+def _sleep(seconds: float) -> None:
+    import time as _time
+
+    _time.sleep(seconds)
+
+
+def _release(control, holder: str) -> None:
+    from src.live.control import release_lease
+
+    try:
+        control.update(lambda st: release_lease(st, holder), "lease release")
+    except ControlError as e:
+        log.error("lease release failed", extra={"error": str(e)})
+
+
+def _control_json(st: ControlState) -> dict:
+    return json.loads(st.to_json())
 
 
 def cmd_status(cfg: LiveConfig, args: argparse.Namespace) -> int:
@@ -110,7 +170,9 @@ def cmd_status(cfg: LiveConfig, args: argparse.Namespace) -> int:
             "reason": ks.reason,
             "tripped_at": ks.tripped_at.isoformat() if ks.tripped_at else None,
         },
-        "lease_holder": store.lease_holder("trader", now),
+        "control": _control_json(
+            make_control_plane(cfg.state_sync, cfg.storage.db_path).read()
+        ),
         "pending_signals": [s.ticker for s in store.pending_signals()],
         "open_orders": [(o.symbol, o.purpose, o.status) for o in store.open_orders()],
         "positions": [
@@ -137,16 +199,23 @@ def cmd_status(cfg: LiveConfig, args: argparse.Namespace) -> int:
 
 
 def cmd_reset_kill_switch(cfg: LiveConfig, args: argparse.Namespace) -> int:
-    sync = make_state_sync(cfg.state_sync, cfg.storage.db_path)
-    sync.pull()
-    store = Store(cfg.storage.db_path)
-    before = store.kill_switch()
-    store.reset_kill_switch(args.by, datetime.now(timezone.utc))
-    sync.push(store, f"reset-kill-switch by {args.by}")
-    store.close()
+    """Reset via the CONTROL PLANE (not a DB copy): the running daemon applies
+    it on its next control poll and rebases the drawdown high-water mark."""
+    control = make_control_plane(cfg.state_sync, cfg.storage.db_path)
+    now = datetime.now(timezone.utc)
+    before = control.read()
+    after = control.update(
+        lambda st: reset_kill(st, args.by, now), f"reset-kill-switch by {args.by}"
+    )
     print(
         json.dumps(
-            {"was_active": before.active, "reason": before.reason, "reset_by": args.by}
+            {
+                "was_active": before.kill_switch,
+                "reason": before.kill_reason,
+                "reset_by": args.by,
+                "reset_at": after.kill_reset_at,
+            },
+            default=str,
         )
     )
     return 0
@@ -203,30 +272,31 @@ def cmd_replay(cfg: LiveConfig, args: argparse.Namespace) -> int:
 
 
 def cmd_flatten(cfg: LiveConfig, args: argparse.Namespace) -> int:
+    """Request a flatten through the control plane. The running daemon (the
+    only process with fresh order state) trips the kill switch, market-sells
+    every bot position in regular hours and marks the request done only once
+    every position has a working exit."""
     if not args.yes_i_really_mean_it:
         print(
             "refusing: pass --yes-i-really-mean-it to market-sell every bot position",
             file=sys.stderr,
         )
         return 2
-    from src.live.position_manager import PositionManager
-    from src.live.risk import RiskManager
-
-    assert_trading_mode_allowed(cfg)
-    sync = make_state_sync(cfg.state_sync, cfg.storage.db_path)
-    sync.pull()
-    store = Store(cfg.storage.db_path)
-    clock, notifier = SystemClock(), notifier_from_env()
-    risk = RiskManager(store, cfg.risk, notifier, clock)
-    pm = PositionManager(
-        _broker(cfg), store, MarketCalendar(), cfg, notifier, risk, clock
+    control = make_control_plane(cfg.state_sync, cfg.storage.db_path)
+    now = datetime.now(timezone.utc)
+    st = control.update(lambda c: request_flatten(c, "cli", now), "flatten request")
+    holder = st.lease.holder if st.lease and st.lease.expires_at > now else None
+    print(
+        json.dumps(
+            {
+                "flatten_request_id": st.flatten_request_id,
+                "kill_switch": st.kill_switch,
+                "daemon_lease_holder": holder,
+                "note": "applied by the running daemon on its next control poll"
+                + ("" if holder else "; NO daemon currently holds the lease"),
+            }
+        )
     )
-    pm.reconcile()
-    n = pm.flatten_all()
-    risk.trip_kill_switch("operator flatten")
-    sync.push(store, "flatten")
-    store.close()
-    print(json.dumps({"exits_submitted": n, "kill_switch": "tripped"}))
     return 0
 
 

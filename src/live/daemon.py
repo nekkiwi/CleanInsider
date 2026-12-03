@@ -13,7 +13,6 @@ import logging
 import os
 import re
 import socket
-import sqlite3
 import time
 from dataclasses import replace
 from datetime import date, datetime, timedelta
@@ -21,6 +20,17 @@ from typing import Callable, Optional, Protocol
 
 from src.live.broker import Broker, BrokerError
 from src.live.config import LiveConfig
+from src.live.control import (
+    ControlError,
+    ControlPlane,
+    ControlState,
+    FileControlPlane,
+    LeaseHeld,
+    acquire_lease,
+    mark_flatten_done,
+    release_lease,
+    set_kill,
+)
 from src.live.edgar_feed import FetchResult
 from src.live.execution import ExecutionEngine
 from src.live.market_calendar import ET, Clock, MarketCalendar, to_et
@@ -35,12 +45,63 @@ from src.live.signal import (
     event_from_filing,
     plan_entry,
 )
-from src.live.state_sync import NoopStateSync, StateSync, StateSyncError
+from src.live.state_sync import (
+    NoopStateSync,
+    StateSync,
+    StateSyncConflict,
+    StateSyncError,
+)
 from src.live.store import EventRow, SignalRow, Store
 
 log = logging.getLogger(__name__)
 
-LEASE_NAME = "trader"
+LEASE_RETRY_S = 10.0
+MAX_DECIDE_RETRIES = 3
+
+
+def acquire_control_lease(
+    control: ControlPlane,
+    holder: str,
+    ttl_s: float,
+    wait_s: float,
+    clock: Clock,
+    sleep: Callable[[float], None],
+    notifier: Notifier,
+) -> Optional[ControlState]:
+    """Take the cross-host trading lease (control plane), waiting up to wait_s.
+
+    Must happen BEFORE pulling state, so a new session never starts from a
+    snapshot the previous holder is still about to overwrite.
+    """
+    waited = 0.0
+    while True:
+        now = clock.now()
+        try:
+            return control.update(
+                lambda s: acquire_lease(s, holder, ttl_s, now), "lease acquire"
+            )
+        except LeaseHeld as e:
+            other = e.holder
+        except ControlError as e:
+            notifier.send(
+                alert_error(
+                    "control plane unreachable at startup", e, Severity.CRITICAL
+                )
+            )
+            return None
+        if waited >= wait_s:
+            notifier.send(
+                Alert(
+                    "Lease held by another instance",
+                    f"{other} holds the trading lease; {holder} exiting.",
+                    Severity.CRITICAL,
+                    ("lease",),
+                )
+            )
+            return None
+        log.warning("lease busy; waiting", extra={"holder": other})
+        sleep(LEASE_RETRY_S)
+        waited += LEASE_RETRY_S
 
 
 class Poller(Protocol):
@@ -77,6 +138,8 @@ class LiveDaemon:
         max_runtime: timedelta | None = None,
         exit_when_done: bool = False,
         sleep: Callable[[float], None] = time.sleep,
+        control: ControlPlane | None = None,
+        lease_held: bool = False,
     ) -> None:
         self.cfg = cfg
         self.store = store
@@ -101,6 +164,13 @@ class LiveDaemon:
         self._started_at: datetime | None = None
         self._last: dict[str, datetime] = {}
         self._feed_failures = 0
+        self.control: ControlPlane = control or FileControlPlane(
+            store.path.parent / "control.json"
+        )
+        self._lease_held = lease_held
+        self._lease_until: datetime | None = None
+        # lease lost / state branch moved by another writer: never write again
+        self._fenced = False
 
     # ------------------------------------------------------------------ #
     def request_stop(self, *_: object) -> None:
@@ -118,49 +188,60 @@ class LiveDaemon:
         try:
             fn()
         except BrokerError as e:
-            self.risk.record_api_error(f"{name}: {e}")
+            self.risk.record_api_error(f"{name}: {e}", e)
         except Exception as e:  # noqa: BLE001 - loop must survive; fail safe below
             log.exception("task failed", extra={"task": name})
-            self.risk.record_api_error(f"{name}: {type(e).__name__}: {e}")
+            self.risk.record_api_error(f"{name}: {type(e).__name__}: {e}", e)
             self.notifier.send(alert_error(f"task {name}", e))
 
     # ------------------------------------------------------------------ #
     # lifecycle
     # ------------------------------------------------------------------ #
     def acquire_lease(self) -> bool:
-        waited = 0.0
-        ttl = self.cfg.state_sync.lease_ttl_s
-        while True:
-            holder = self.store.acquire_lease(
-                LEASE_NAME, self.holder, ttl, self.clock.now()
-            )
-            if holder is None:
-                return True
-            if waited >= self.cfg.state_sync.lease_wait_s or self._stop:
-                self.notifier.send(
-                    Alert(
-                        "Lease held by another instance",
-                        f"{holder} holds the trading lease; {self.holder} exiting.",
-                        Severity.CRITICAL,
-                        ("lease",),
-                    )
-                )
-                return False
-            log.warning("lease busy; waiting", extra={"holder": holder})
-            self._sleep(10.0)
-            waited += 10.0
+        st = acquire_control_lease(
+            self.control,
+            self.holder,
+            self.cfg.state_sync.lease_ttl_s,
+            0.0 if self._stop else self.cfg.state_sync.lease_wait_s,
+            self.clock,
+            self._sleep,
+            self.notifier,
+        )
+        if st is None:
+            return False
+        self._lease_held = True
+        self._lease_until = st.lease.expires_at if st.lease else None
+        return True
 
     def startup(self) -> bool:
         self._started_at = self.clock.now()
-        if not self.acquire_lease():
+        if not self._lease_held and not self.acquire_lease():
             return False
         self.store.heartbeat("daemon", self._started_at, "starting")
+        # Apply operator commands (kill / flatten / reset) before anything else.
+        self._guard("control", self._control_sync)
+        if self._stop:
+            return False
         # Lost/stale local state is non-fatal: rebuild from the broker first.
         self._guard("reconcile", self.pm.reconcile)
         self._guard("sync_orders", self.pm.sync_orders)
         self._guard("equity", self._update_equity)
         # GTC bracket entries may have outlived a crash: cancel stale ones now
         self._guard("cancel_stale", self.execution.cancel_stale_entries)
+        if (
+            self.cfg.execution.exit_protection == "none"
+            or not self.cfg.strategy.protection_enabled
+        ):
+            log.warning("TP/SL protection is OFF; positions exit by time only")
+            self.notifier.send(
+                Alert(
+                    "Protection OFF",
+                    "take_profit/stop_loss or exit_protection disabled: positions are "
+                    "protected by the time exit only.",
+                    Severity.WARNING,
+                    ("config",),
+                )
+            )
         mode = "PAPER" if self.cfg.paper else "LIVE"
         self.notifier.send(
             Alert(
@@ -176,10 +257,120 @@ class LiveDaemon:
         now = self.clock.now()
         try:
             self.store.heartbeat("daemon", now, "stopped")
-            self.store.release_lease(LEASE_NAME, self.holder)
         finally:
+            if self._fenced:
+                log.critical("fenced: skipping final push and lease release")
+                return
+            # push the final snapshot BEFORE releasing the lease: the next
+            # holder pulls state only after it acquires the lease
             self._push_state("shutdown")
+            try:
+                self.control.update(
+                    lambda s: release_lease(s, self.holder, now), "lease release"
+                )
+            except ControlError as e:
+                log.error("lease release failed", extra={"error": str(e)})
         log.info("daemon stopped")
+
+    # ------------------------------------------------------------------ #
+    # control plane
+    # ------------------------------------------------------------------ #
+    def _control_sync(self) -> None:
+        """Renew the lease, push a locally tripped kill switch, and apply
+        operator commands (kill / reset / flatten) from the control plane."""
+        now = self.clock.now()
+        local = self.store.kill_switch()
+        ttl = self.cfg.state_sync.lease_ttl_s
+
+        def fn(s: ControlState) -> ControlState:
+            s = acquire_lease(s, self.holder, ttl, now)
+            reset_after_trip = (
+                s.kill_reset_at is not None
+                and local.tripped_at is not None
+                and s.kill_reset_at >= local.tripped_at
+            )
+            if local.active and not s.kill_switch and not reset_after_trip:
+                s = set_kill(s, local.reason or "daemon", self.holder, now)
+            return s
+
+        try:
+            st = self.control.update(fn, "lease renew")
+        except LeaseHeld as e:
+            self.notifier.send(
+                Alert(
+                    "Lease lost",
+                    f"now held by {e.holder}; stopping",
+                    Severity.CRITICAL,
+                    ("lease",),
+                )
+            )
+            self._stop = True
+            self._fenced = True
+            return
+        except ControlError as e:
+            log.error("control sync failed", extra={"error": str(e)})
+            self.risk.record_api_error(f"control: {e}", e)
+            if self._lease_until is not None and now >= self._lease_until - timedelta(
+                seconds=30
+            ):
+                self.notifier.send(
+                    alert_error(
+                        "control plane unreachable; lease expiring, stopping",
+                        e,
+                        Severity.CRITICAL,
+                    )
+                )
+                self._stop = True
+            return
+        self._lease_until = st.lease.expires_at if st.lease else None
+        self._apply_control(st, now)
+
+    def _apply_control(self, st: ControlState, now: datetime) -> None:
+        local = self.store.kill_switch()
+        if st.kill_switch and not local.active:
+            self.risk.trip_kill_switch(
+                f"control: {st.kill_reason or 'operator'} (by {st.kill_set_by or '?'})"
+            )
+        elif (
+            not st.kill_switch
+            and local.active
+            and st.kill_reset_at is not None
+            and local.tripped_at is not None
+            and st.kill_reset_at >= local.tripped_at
+        ):
+            rebase: float | None = None
+            try:
+                rebase = self.broker.get_account().equity
+            except BrokerError as e:
+                log.warning("reset without HWM rebase", extra={"error": str(e)})
+            self.store.reset_kill_switch(st.kill_reset_by or "control", now, rebase)
+            self.notifier.send(
+                Alert(
+                    "Kill switch reset",
+                    f"by {st.kill_reset_by}; high-water rebased to {rebase}",
+                    Severity.WARNING,
+                    ("kill_switch",),
+                )
+            )
+        if st.flatten_pending:
+            self.risk.trip_kill_switch(
+                f"operator flatten (by {st.flatten_requested_by})"
+            )
+            if not self.cal.is_regular_hours(now):
+                log.warning("flatten requested; waiting for regular hours")
+                return
+            n = self.pm.flatten_all()
+            if self.pm.all_exiting():
+                rid = st.flatten_request_id or ""
+                self.control.update(lambda s: mark_flatten_done(s, rid), "flatten done")
+                self.notifier.send(
+                    Alert(
+                        "Flatten executed",
+                        f"{n} exits submitted",
+                        Severity.CRITICAL,
+                        ("flatten",),
+                    )
+                )
 
     def run(self) -> int:
         if not self.startup():
@@ -223,25 +414,9 @@ class LiveDaemon:
                     "daemon", now, "active" if in_poll_window else "idle"
                 ),
             )
-        if self._due("lease", 30, now):
-            holder: str | None = None
-            try:
-                holder = self.store.acquire_lease(
-                    LEASE_NAME, self.holder, self.cfg.state_sync.lease_ttl_s, now
-                )
-            except sqlite3.Error as e:
-                log.error("lease renew failed", extra={"error": str(e)})
-                self.risk.record_api_error(f"lease: {e}")
-            if holder is not None:
-                self.notifier.send(
-                    Alert(
-                        "Lease lost",
-                        f"now held by {holder}; stopping",
-                        Severity.CRITICAL,
-                        ("lease",),
-                    )
-                )
-                self._stop = True
+        if self._due("control", self.cfg.state_sync.control_poll_s, now):
+            self._guard("control", self._control_sync)
+            if self._stop:
                 return 0.0
 
         if in_poll_window and self._poll_due(now):
@@ -284,8 +459,18 @@ class LiveDaemon:
         return self._due("poll", backoff, now)
 
     def _push_state(self, reason: str) -> None:
+        if self._fenced:
+            return
         try:
             self.sync.push(self.store, reason)
+        except StateSyncConflict as e:
+            # another writer moved the state branch: never overwrite it; stop
+            log.critical("state conflict; stopping", extra={"error": str(e)})
+            self.notifier.send(
+                alert_error("state conflict: another writer", e, Severity.CRITICAL)
+            )
+            self._stop = True
+            self._fenced = True
         except StateSyncError as e:
             log.error("state push failed", extra={"error": str(e)})
             self.notifier.send(alert_error("state push", e))
@@ -303,8 +488,10 @@ class LiveDaemon:
             ks = self.store.kill_switch()
             key = f"flattened_for_kill:{ks.tripped_at.isoformat() if ks.tripped_at else ''}"
             if self.store.kv_get(key) is None:
-                self.store.kv_set(key, self.clock.now().isoformat())
                 n = self.pm.flatten_all()
+                if not self.pm.all_exiting():
+                    return  # some exits not working yet: retry next pass
+                self.store.kv_set(key, self.clock.now().isoformat())
                 self.notifier.send(
                     Alert(
                         "Flattened on kill switch",
@@ -336,10 +523,18 @@ class LiveDaemon:
         self._feed_failures = 0
         for r in results:
             self.handle_filing(r)
+        self._retry_failed_decisions()
+
+    def _retry_failed_decisions(self) -> None:
+        for acc in self.store.filings_with_status("decide_error"):
+            ev = self.store.get_event(acc)
+            if ev is None or self.store.get_signal(acc) is not None:
+                self.store.record_filing(acc, "parsed" if ev else "error")
+                continue
+            self._decide_guarded(ev)
 
     def handle_filing(self, r: FetchResult) -> Optional[SignalRow]:
         acc = r.entry.accession
-        now = self.clock.now()
         if r.error or r.filing is None:
             self.store.record_filing(
                 acc, "parse_error", error=(r.error or "no filing")[:500]
@@ -347,6 +542,8 @@ class LiveDaemon:
             return None
         f = r.filing
         ev = event_from_filing(f)
+        if ev is not None:
+            self.store.upsert_event(ev)
         self.store.record_filing(
             acc,
             "parsed" if ev else "ignored",
@@ -358,8 +555,32 @@ class LiveDaemon:
         )
         if ev is None:
             return None
-        self.store.upsert_event(ev)
-        return self.decide(ev, now)
+        return self._decide_guarded(ev)
+
+    def _decide_guarded(self, ev: EventRow) -> Optional[SignalRow]:
+        """A data/API error must not lose the signal: keep it retryable
+        (bounded), then mark it 'error' and alert."""
+        try:
+            sig = self.decide(ev, self.clock.now())
+        except Exception as e:  # noqa: BLE001 - retried below, never silent
+            key = f"decide_retries:{ev.accession}"
+            n = int(self.store.kv_get(key) or 0) + 1
+            self.store.kv_set(key, str(n))
+            final = n >= MAX_DECIDE_RETRIES
+            self.store.record_filing(
+                ev.accession,
+                "error" if final else "decide_error",
+                error=f"{type(e).__name__}: {e}"[:500],
+            )
+            log.exception("decide failed", extra={"accession": ev.accession, "try": n})
+            self.risk.record_api_error(f"decide {ev.ticker}: {e}", e)
+            if final:
+                self.notifier.send(
+                    alert_error(f"signal lost {ev.ticker} {ev.accession}", e)
+                )
+            return None
+        self.store.record_filing(ev.accession, "parsed")
+        return sig
 
     def decide(self, ev: EventRow, now: datetime) -> SignalRow:
         s = self.cfg.strategy

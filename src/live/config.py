@@ -73,6 +73,18 @@ class StrategyConfig(_Strict):
     stop_loss: Optional[float] = Field(-0.05, lt=0)
     cooldown_days: int = Field(5, ge=0)  # trading days per issuer
 
+    @model_validator(mode="after")
+    def _tp_sl_pair(self) -> "StrategyConfig":
+        # The OCO needs both legs; one null would silently disable ALL
+        # protection, so require both or neither (neither = time exit only).
+        if (self.take_profit is None) != (self.stop_loss is None):
+            raise ValueError("take_profit and stop_loss must both be set or both null")
+        return self
+
+    @property
+    def protection_enabled(self) -> bool:
+        return self.take_profit is not None and self.stop_loss is not None
+
 
 class RiskConfig(_Strict):
     per_name_pct: float = Field(0.05, gt=0, le=0.25)
@@ -126,6 +138,10 @@ class StateSyncConfig(_Strict):
     backend: Literal["none", "git"] = "none"
     git_branch: str = "live-state"
     git_remote: str = "origin"
+    # Control plane (kill switch / flatten request / instance lease) lives
+    # OUTSIDE the synced DB so CLI commands and other hosts reach the daemon.
+    control_branch: str = "live-control"
+    control_poll_s: float = Field(60.0, ge=10.0)
     repo_dir: Path = Path(".")
     push_interval_min: float = Field(10.0, gt=0)
     lease_ttl_s: float = Field(180.0, ge=30)
