@@ -1,0 +1,393 @@
+"""Order execution: idempotent entries with quote sanity and IEX fallbacks.
+
+Idempotency layers (never double-submit):
+  1. deterministic ``client_order_id`` derived from the accession
+  2. write-ahead order row in the store BEFORE the HTTP submit
+  3. broker lookup by client_order_id (survives lost local state)
+  4. symbol already held / has an open order at the broker -> skip
+
+If a submit fails with an unknown outcome (timeout/5xx) the order row is marked
+``unknown`` and resolved by ``PositionManager.sync_orders`` via the client id;
+it is never resubmitted blindly.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Literal, Optional
+
+from src.live.broker import (
+    Broker,
+    BrokerError,
+    BrokerRejected,
+    BrokerUnavailable,
+    OrderRequest,
+)
+from src.live.config import LiveConfig
+from src.live.market_calendar import Clock, MarketCalendar
+from src.live.market_data import LiveSnapshot, MarketData
+from src.live.notify import Notifier, alert_error
+from src.live.risk import RiskManager
+from src.live.store import SignalRow, Store
+
+log = logging.getLogger(__name__)
+
+COID_PREFIX = "ci2"
+
+
+def client_order_id(accession: str, purpose: str, attempt: int = 0) -> str:
+    """Deterministic id: ``ci2-<accession digits>-<purpose letter><attempt>``.
+
+    purpose: entry (e), protect (p), exit (x), flatten (f). <= 48 chars.
+    """
+    digits = "".join(ch for ch in accession if ch.isdigit())
+    if not digits:
+        raise ValueError(f"bad accession {accession!r}")
+    return f"{COID_PREFIX}-{digits}-{purpose[0]}{attempt}"
+
+
+def accession_from_coid(coid: str) -> Optional[str]:
+    """Inverse of client_order_id for 18-digit EDGAR accessions."""
+    parts = coid.split("-")
+    if len(parts) != 3 or parts[0] != COID_PREFIX or len(parts[1]) != 18:
+        return None
+    d = parts[1]
+    return f"{d[:10]}-{d[10:12]}-{d[12:]}"
+
+
+@dataclass(frozen=True)
+class PriceDecision:
+    limit_price: Optional[float]
+    reference: str  # ask | trade | bar | none
+    reason: Optional[str] = None
+
+
+def _age_s(now: datetime, ts: datetime) -> float:
+    return (now - ts).total_seconds()
+
+
+def resolve_entry_price(
+    snap: LiveSnapshot,
+    now: datetime,
+    *,
+    limit_buffer_bps: float,
+    max_buffer_bps: float,
+    max_spread_pct: float,
+    max_quote_age_s: float,
+    max_trade_age_s: float,
+    max_bar_age_s: float,
+) -> PriceDecision:
+    """Marketable BUY limit from a possibly-thin IEX snapshot.
+
+    Preference: fresh two-sided quote within the spread cap -> ask + buffer.
+    Otherwise fall back to the freshest last trade, then the latest minute bar
+    close, + buffer. The buffer is never widened beyond ``max_buffer_bps``.
+    A fresh quote with a too-wide spread is a hard skip (the market is telling
+    us liquidity is poor right now), not a fallback trigger.
+    """
+    buf = min(limit_buffer_bps, max_buffer_bps) / 1e4
+    q = snap.quote
+    if q is not None and _age_s(now, q.ts) <= max_quote_age_s and q.two_sided:
+        if q.spread_pct > max_spread_pct:
+            return PriceDecision(None, "none", f"spread:{q.spread_pct:.4f}")
+        ref = q.ask
+        # A crossed/odd IEX ask far above the last trade: cap at trade + buffer.
+        t = snap.trade
+        if t is not None and _age_s(now, t.ts) <= max_trade_age_s:
+            ref = min(ref, t.price * (1 + max_spread_pct))
+        return PriceDecision(round(ref * (1 + buf), 2), "ask")
+    t = snap.trade
+    if t is not None and t.price > 0 and _age_s(now, t.ts) <= max_trade_age_s:
+        return PriceDecision(round(t.price * (1 + buf), 2), "trade")
+    b = snap.bar
+    # bar ts is the bar START; it closes 60 s later
+    if b is not None and b.close > 0 and _age_s(now, b.ts) - 60 <= max_bar_age_s:
+        return PriceDecision(round(b.close * (1 + buf), 2), "bar")
+    return PriceDecision(None, "none", "no_fresh_price")
+
+
+def size_order(
+    equity: float,
+    limit_price: float,
+    per_name_pct: float,
+    remaining_gross: float,
+) -> int:
+    """Whole shares: min(per-name budget, remaining gross room) / price."""
+    if equity <= 0 or limit_price <= 0:
+        return 0
+    budget = min(equity * per_name_pct, max(remaining_gross, 0.0))
+    return int(math.floor(budget / limit_price))
+
+
+EntryOutcome = Literal[
+    "submitted", "duplicate", "deferred", "skipped", "blocked", "error"
+]
+
+
+class ExecutionEngine:
+    def __init__(
+        self,
+        broker: Broker,
+        store: Store,
+        market_data: MarketData,
+        risk: RiskManager,
+        cal: MarketCalendar,
+        cfg: LiveConfig,
+        notifier: Notifier,
+        clock: Clock,
+    ) -> None:
+        self.broker = broker
+        self.store = store
+        self.md = market_data
+        self.risk = risk
+        self.cal = cal
+        self.cfg = cfg
+        self.notifier = notifier
+        self.clock = clock
+
+    # ------------------------------------------------------------------ #
+    def process_pending(self) -> dict[str, EntryOutcome]:
+        """Try every pending signal whose window is open."""
+        now = self.clock.now()
+        out: dict[str, EntryOutcome] = {}
+        for sig in self.store.pending_signals():
+            if sig.deadline is not None and now > sig.deadline:
+                self.store.set_signal_status(sig.accession, "expired", "deadline")
+                log.info("signal expired", extra={"accession": sig.accession})
+                out[sig.accession] = "skipped"
+                continue
+            if sig.not_before is not None and now < sig.not_before:
+                continue
+            if not self._session_ok(sig, now):
+                continue
+            out[sig.accession] = self.submit_entry(sig)
+        return out
+
+    def _session_ok(self, sig: SignalRow, now: datetime) -> bool:
+        if self.cal.is_regular_hours(now):
+            return True
+        return (
+            sig.session == "ext"
+            and self.cfg.strategy.allow_extended_hours
+            and self.cal.is_extended_hours(now)
+        )
+
+    # ------------------------------------------------------------------ #
+    def submit_entry(self, sig: SignalRow) -> EntryOutcome:
+        now = self.clock.now()
+        coid = client_order_id(sig.accession, "entry")
+        symbol = sig.ticker
+
+        # (1)+(2) local idempotency
+        if self.store.get_order(coid) is not None:
+            self.store.set_signal_status(sig.accession, "submitted")
+            return "duplicate"
+        try:
+            existing = self.broker.get_order_by_client_id(coid)
+            if existing is not None:
+                log.warning("entry already at broker; adopting", extra={"coid": coid})
+                self.store.insert_order_intent(
+                    coid,
+                    accession=sig.accession,
+                    symbol=symbol,
+                    side="buy",
+                    purpose="entry",
+                    qty=existing.qty,
+                    limit_price=existing.limit_price,
+                    extended_hours=existing.extended_hours,
+                    now=now,
+                )
+                self.store.update_order(
+                    coid,
+                    now,
+                    broker_order_id=existing.id,
+                    status=existing.status,
+                    submitted_at=existing.created_at or now,
+                )
+                self.store.set_signal_status(sig.accession, "submitted")
+                return "duplicate"
+            account = self.broker.get_account()
+            positions = self.broker.list_positions()
+            open_orders = self.broker.list_open_orders()
+            self.risk.record_api_success()
+        except BrokerError as e:
+            self.risk.record_api_error(f"pre-entry reads: {e}")
+            return "error"
+
+        # (4) broker-side duplicates by symbol
+        if any(p.symbol == symbol for p in positions) or any(
+            o.symbol == symbol and o.side == "buy" for o in open_orders
+        ):
+            self.store.set_signal_status(sig.accession, "skipped", "already_held")
+            return "skipped"
+
+        try:
+            snap = self.md.live_snapshot(symbol)
+        except BrokerError as e:
+            self.risk.record_api_error(f"snapshot {symbol}: {e}")
+            return "error"
+        ex = self.cfg.execution
+        price = resolve_entry_price(
+            snap,
+            now,
+            limit_buffer_bps=ex.limit_buffer_bps,
+            max_buffer_bps=ex.max_buffer_bps,
+            max_spread_pct=ex.max_spread_pct,
+            max_quote_age_s=ex.max_quote_age_s,
+            max_trade_age_s=ex.max_trade_age_s,
+            max_bar_age_s=ex.max_bar_age_s,
+        )
+        if price.limit_price is None:
+            log.info(
+                "no usable price; deferring",
+                extra={"accession": sig.accession, "reason": price.reason},
+            )
+            return "deferred"  # retried until the signal deadline
+
+        gross_now = sum(abs(p.market_value) for p in positions) + sum(
+            (o.qty - o.filled_qty) * (o.limit_price or 0.0)
+            for o in open_orders
+            if o.side == "buy"
+        )
+        remaining = self.cfg.risk.max_gross_exposure * account.equity - gross_now
+        qty = size_order(
+            account.equity, price.limit_price, self.cfg.risk.per_name_pct, remaining
+        )
+        if qty < 1:
+            self.store.set_signal_status(sig.accession, "skipped", "size_zero")
+            return "skipped"
+
+        n_positions = len(positions) + sum(
+            1
+            for o in open_orders
+            if o.side == "buy" and o.symbol not in {p.symbol for p in positions}
+        )
+        verdict = self.risk.pre_trade_check(
+            account=account,
+            notional=qty * price.limit_price,
+            gross_exposure=gross_now,
+            n_positions=n_positions,
+            now=now,
+        )
+        if not verdict.ok:
+            log.warning(
+                "entry blocked by risk",
+                extra={"accession": sig.accession, "reasons": verdict.reasons},
+            )
+            # Kill switch / limits: drop the signal (do not chase later).
+            self.store.set_signal_status(
+                sig.accession, "skipped", "risk:" + ";".join(verdict.reasons)
+            )
+            return "blocked"
+
+        ext = not self.cal.is_regular_hours(now)
+        use_bracket = (
+            not ext
+            and ex.exit_protection == "bracket"
+            and self.cfg.strategy.take_profit is not None
+            and self.cfg.strategy.stop_loss is not None
+        )
+        tp = sl = None
+        if use_bracket:
+            tp = price.limit_price * (1 + self.cfg.strategy.take_profit)  # type: ignore[operator]
+            sl = price.limit_price * (1 + self.cfg.strategy.stop_loss)  # type: ignore[operator]
+        req = OrderRequest(
+            symbol=symbol,
+            side="buy",
+            qty=qty,
+            client_order_id=coid,
+            type="limit",
+            limit_price=price.limit_price,
+            # Bracket legs must outlive the day; the unfilled ENTRY is still
+            # cancelled after cancel_unfilled_after_min by PositionManager.
+            time_in_force="gtc" if use_bracket else "day",
+            extended_hours=ext,
+            order_class="bracket" if use_bracket else "simple",
+            take_profit_price=tp,
+            stop_loss_price=sl,
+        )
+        if not self.store.insert_order_intent(
+            coid,
+            accession=sig.accession,
+            symbol=symbol,
+            side="buy",
+            purpose="entry",
+            qty=qty,
+            limit_price=price.limit_price,
+            extended_hours=ext,
+            now=now,
+        ):
+            return "duplicate"
+        try:
+            order = self.broker.submit_order(req)
+        except BrokerRejected as e:
+            self.store.update_order(coid, now, status="rejected", error=str(e)[:500])
+            self.store.set_signal_status(sig.accession, "skipped", "rejected")
+            self.risk.record_api_success()  # broker reachable; request was bad
+            self.notifier.send(alert_error(f"entry rejected {symbol}", e))
+            return "error"
+        except BrokerUnavailable as e:
+            # Outcome unknown: leave for sync_orders to resolve by client id.
+            self.store.update_order(coid, now, status="unknown", error=str(e)[:500])
+            self.store.set_signal_status(sig.accession, "submitted")
+            self.risk.record_api_error(f"submit {symbol}: {e}")
+            return "error"
+        self.risk.record_api_success()
+        tp_leg = sl_leg = None
+        for leg in order.legs:
+            if leg.type in ("stop", "stop_limit"):
+                sl_leg = leg.id
+            elif leg.type == "limit":
+                tp_leg = leg.id
+        self.store.update_order(
+            coid,
+            now,
+            broker_order_id=order.id,
+            status=order.status or "new",
+            submitted_at=now,
+            tp_leg_id=tp_leg,
+            sl_leg_id=sl_leg,
+        )
+        self.store.set_signal_status(sig.accession, "submitted")
+        log.info(
+            "entry submitted",
+            extra={
+                "accession": sig.accession,
+                "symbol": symbol,
+                "qty": qty,
+                "limit": price.limit_price,
+                "ref": price.reference,
+                "ext": ext,
+                "coid": coid,
+            },
+        )
+        return "submitted"
+
+    # ------------------------------------------------------------------ #
+    def cancel_stale_entries(self) -> int:
+        """Cancel entry orders still unfilled after cancel_unfilled_after_min."""
+        now = self.clock.now()
+        cutoff = now - timedelta(minutes=self.cfg.execution.cancel_unfilled_after_min)
+        n = 0
+        for o in self.store.open_orders(purpose="entry"):
+            if (
+                not o.broker_order_id
+                or o.submitted_at is None
+                or o.status == "pending_cancel"
+            ):
+                continue
+            if o.submitted_at > cutoff:
+                continue
+            try:
+                self.broker.cancel_order(o.broker_order_id)
+                self.risk.record_api_success()
+            except BrokerError as e:
+                self.risk.record_api_error(f"cancel {o.symbol}: {e}")
+                continue
+            self.store.update_order(o.client_order_id, now, status="pending_cancel")
+            n += 1
+            log.info("cancel stale entry", extra={"coid": o.client_order_id})
+        return n
