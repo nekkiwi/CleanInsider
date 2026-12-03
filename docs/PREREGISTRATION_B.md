@@ -5,6 +5,45 @@ parameters, the stop rule or the A-vs-B comparison during the test. Any change e
 test and starts a new one with a new pre-registration. Variant A
 ([PREREGISTRATION.md](PREREGISTRATION.md)) is unaffected by this document.
 
+## Amendment 2026-12-03 (before any A or B trade existed): shadow mode
+Made before any forward outcome was observed (variant A: 0 closed trades; B never ran).
+It changes HOW B is evaluated, not B's rule or stop boundaries.
+
+- **Mode: shadow on A's realised fills.** B is evaluated primarily as a shadow of variant A
+  (`src/live/shadow.py`): every closed A trade is replayed from A's ACTUAL entry fill with
+  B's +4% / −4% OCO on historical SIP 1-minute bars, using the conservative fill model of
+  [PREREGISTRATION_C.md](PREREGISTRATION_C.md) ("Mode"): RTH-only triggers; per bar stop
+  first (fill min(stop, open) − 7 bps), else TP at the limit (also on a gap over the TP);
+  time exit = A's actual time-exit fill when A time-exited that session (else the open of the
+  first RTH bar at close − 10 min, − 7 bps); A's operator-flatten fill closes a still-open
+  shadow; net excess vs SPY exactly as A's tracker. Unfilled A entries have no shadow.
+- The separate live B instance (`config/live_b.yaml`, `live_daemon_b.yaml`) stays as built
+  but dormant (`LIVE_B_ENABLED` unset); it is no longer the primary B evaluation.
+- **Stop rule unchanged:** the sequential boundaries below (−30 / −11 / −2 / +3 / +6 bps,
+  pass at N = 200 if t ≥ 1.645) apply to B's shadow net excess in shadow exit order. (Under
+  the shadow conventions B's IS SD is 316 bps, which would round to −29/−10/−2/+3/+6; the
+  registered boundaries are kept.) A crossed boundary ends B's evaluation; it never touches
+  A's kill switch. The implementation check is not applicable in shadow mode (entries are
+  A's); it is replaced by the **shadow calibration rule**: the evaluator at A's own ±5% is
+  compared with A's realised trades and its mean signed difference (fill bias) is reported
+  with every shadow number; if |bias| > 15 bps after ≥ 30 trades the shadow results are
+  flagged UNRELIABLE.
+- **Comparison amended:** d = (B shadow net excess) − (A actual net excess) on the SAME A
+  trade. B − A and C − A ([PREREGISTRATION_C.md](PREREGISTRATION_C.md)) are one family at
+  α = 0.05, Bonferroni α = 0.025 per comparison, O'Brien–Fleming looks at N = 100 / 200:
+  **|t| ≥ 3.183 / 2.251** (replaces 2.797 / 1.977 below; applies to the dormant two-store
+  `ab-report` too).
+- **IS expectations under the shadow conventions** (`scripts/research/shadow_expectations.py`,
+  same 895 trades): B mean +62.8 bps, SD 316, median +140, hit 60%, exits tp 47% / sl 29% /
+  time 25%, hold 2.65 d, Sharpe 1.47 (A in the same conventions: +64.6 / 365, Sharpe 1.23).
+  Paired B − A: mean −1.8 bps, SD 172, t −0.31 (26% identical, corr 0.88). Minimum detectable
+  difference (80% power, both looks) ≈ 38 bps at N = 200; ≈ 69 bps to stop at N = 100;
+  bootstrap power for +30 bps 61%. Non-separation on mean is the expected outcome.
+- Report: `python run_live.py shadow-report`; one line in A's daily summary.
+
+The sections below are the original registration; where they conflict with this amendment
+(account, sample definition, critical values), the amendment applies.
+
 ## Rule and execution: identical to variant A except one parameter
 Variant B is variant A's frozen spec (`docs/PREREGISTRATION.md`) in every respect: the same
 filings, CEO/CFO role filter, $10k purchase-value filter, $10 / $5M universe, 5-trading-day
@@ -79,9 +118,10 @@ neighbour of a selected config; this forward test is what makes it evidence.
   each leg's net excess is measured vs SPY over its OWN holding window. That is part of what
   is compared.
 - **Primary metric:** mean of the paired difference d = (B net excess) − (A net excess).
-- **Test:** paired t, two-sided, overall α = 0.05, evaluated at **N = 100 and N = 200**
-  complete pairs (ordered by the later of the two exits) with O'Brien–Fleming boundaries
-  **|t| ≥ 2.797 at N = 100, |t| ≥ 1.977 at N = 200**. Significant at a look = stop the
+- **Test:** paired t, two-sided, evaluated at **N = 100 and N = 200** complete pairs
+  (ordered by the later of the two exits) with O'Brien–Fleming boundaries. Originally overall
+  α = 0.05 (|t| ≥ 2.797 / 1.977); **amended: α = 0.025 per comparison (family B−A, C−A),
+  |t| ≥ 3.183 at N = 100, |t| ≥ 2.251 at N = 200**. Significant at a look = stop the
   comparison with "B better/worse than A"; otherwise "no significant difference" at N = 200.
 - **IS expectation for the pairs:** mean d = −0.7 bps, SD of d = 188 bps, t ≈ −0.1
   (895 pairs; 27% of pairs identical, corr(A, B) = 0.86). SE of the mean: 18.8 bps at
