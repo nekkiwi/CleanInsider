@@ -37,6 +37,7 @@ from src.live.logging_setup import gh_add_mask, is_public_console, setup_logging
 from src.live.market_calendar import ET, MarketCalendar, SystemClock
 from src.live.notify import (
     RateLimitedNotifier,
+    RedactingNotifier,
     Severity,
     alert_error,
     notifier_from_env,
@@ -62,6 +63,13 @@ def _keys() -> tuple[str, str]:
     return k, s
 
 
+def _notifier(cfg: LiveConfig):
+    """Rate-limited env notifier; amounts redacted unless
+    ``alerts.redact_amounts`` is false (ntfy topics are public-by-name)."""
+    n = RateLimitedNotifier(notifier_from_env())
+    return RedactingNotifier(n) if cfg.alerts.redact_amounts else n
+
+
 def _broker(cfg: LiveConfig):
     from src.live.broker import AlpacaBroker
 
@@ -81,7 +89,7 @@ def cmd_run(cfg: LiveConfig, args: argparse.Namespace) -> int:
 
     assert_trading_mode_allowed(cfg)
     max_rt = parse_duration(args.max_runtime) if args.max_runtime else None
-    notifier = RateLimitedNotifier(notifier_from_env())
+    notifier = _notifier(cfg)
     clock = SystemClock()
     control = make_control_plane(cfg.state_sync, cfg.storage.db_path)
     holder = default_holder_id()
@@ -329,7 +337,7 @@ def cmd_prereg_report(cfg: LiveConfig, args: argparse.Namespace) -> int:
             rep,
             store=store,
             control=make_control_plane(cfg.state_sync, cfg.storage.db_path),
-            notifier=RateLimitedNotifier(notifier_from_env()),
+            notifier=_notifier(cfg),
             now=now,
             by="cli-prereg",
         )

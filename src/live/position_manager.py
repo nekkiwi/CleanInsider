@@ -705,7 +705,7 @@ class PositionManager:
                     self.notifier.send(
                         Alert(
                             f"Qty mismatch {pos.symbol}",
-                            f"store {pos.qty} vs broker {bp.qty}; store updated",
+                            f"store qty {pos.qty} vs broker qty {bp.qty}; store updated",
                             Severity.WARNING,
                             ("reconcile",),
                         )

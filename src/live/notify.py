@@ -23,12 +23,13 @@ import base64
 import dataclasses
 import logging
 import os
+import re
 import smtplib
 import ssl
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from email.message import EmailMessage
 from enum import Enum
 from typing import Any, Protocol
@@ -455,6 +456,59 @@ def notifier_from_env(env: Mapping[str, str] | None = None) -> Notifier:
 
 
 # --------------------------------------------------------------------------- #
+# Amount redaction (ntfy topics are readable by anyone who knows the name)
+# --------------------------------------------------------------------------- #
+AMOUNT_REDACTED = "***"
+_NUM = r"[-+]?\d[\d,]*(?:\.\d+)?"
+# a number that is not part of a longer number and not a percentage
+_NOT_PCT = r"(?![\d.,]|\s*%)"
+_REDACTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
+    # $1,234.56 / $ 12k / -$5
+    (re.compile(r"-?\$\s?" + _NUM + r"(?:\s?[kKmMbB]\b)?"), "$" + AMOUNT_REDACTED),
+    # FILL BUY 37 AAPL / SELL (TP) 12.5 MSFT: the quantity
+    (
+        re.compile(r"\b(BUY|SELL)((?:\s*\([^)]*\))?)\s+\d[\d,]*(?:\.\d+)?\b"),
+        r"\1\2 " + AMOUNT_REDACTED,
+    ),
+    # equity: 100,000.00 / "buying_power":"1234.5" / qty 37 / P&L -12.30
+    (
+        re.compile(
+            r"(?i)\b(equity|last_equity|cash|buying[ _]power|notional|"
+            r"high[- _]water|p&l|pnl|qty|quantity|filled_qty|existing_qty|"
+            r"held_for_orders|cost[ _]basis|market[ _]value|portfolio[ _]value|"
+            r"shares|yield accrued)(\W{0,4})(" + _NUM + r")" + _NOT_PCT
+        ),
+        r"\1\2" + AMOUNT_REDACTED,
+    ),
+)
+
+
+def redact_amounts(text: str) -> str:
+    """Strip dollar amounts, account balances and share quantities; keep
+    percentages, returns, counts, prices and symbols."""
+    for pat, repl in _REDACTIONS:
+        text = pat.sub(repl, text)
+    return text
+
+
+class RedactingNotifier:
+    """Wraps a notifier and runs :func:`redact_amounts` over title and body
+    (``alerts.redact_amounts``, default on)."""
+
+    def __init__(self, inner: "Notifier") -> None:
+        self.inner = inner
+
+    def send(self, alert: Alert) -> None:
+        self.inner.send(
+            replace(
+                alert,
+                title=redact_amounts(alert.title),
+                body=redact_amounts(alert.body),
+            )
+        )
+
+
+# --------------------------------------------------------------------------- #
 # Alert formatters
 # --------------------------------------------------------------------------- #
 
@@ -546,6 +600,7 @@ __all__ = [
     "NtfyNotifier",
     "NullNotifier",
     "RateLimitedNotifier",
+    "RedactingNotifier",
     "Severity",
     "SmtpNotifier",
     "TelegramNotifier",
@@ -555,4 +610,5 @@ __all__ = [
     "alert_kill_switch",
     "alert_missing_heartbeat",
     "notifier_from_env",
+    "redact_amounts",
 ]

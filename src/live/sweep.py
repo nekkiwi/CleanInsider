@@ -496,8 +496,8 @@ class CashSweeper:
             f"sweep: ETF {sweep_mv / eq:.1%} of equity, strategy {strat_mv / eq:.1%}, "
             f"cash {account.cash / eq:.1%}"
             + (" (SUSPENDED)" if self.store.kv_get(KV_SUSPENDED) else ""),
-            f"sweep est. yield accrued: {acc:,.2f} "
-            f"(at {self.sc.assumed_annual_yield:.1%}/yr, estimate)",
+            f"sweep est. yield accrued: ${acc:,.2f} ({acc / eq:.3%} of equity; "
+            f"at {self.sc.assumed_annual_yield:.1%}/yr, estimate)",
         ]
 
 

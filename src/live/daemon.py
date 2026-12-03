@@ -37,7 +37,14 @@ from src.live.execution import ExecutionEngine
 from src.live.logging_setup import STATUS_LOGGER
 from src.live.market_calendar import ET, Clock, MarketCalendar, to_et
 from src.live.market_data import MarketData
-from src.live.notify import Alert, Notifier, Severity, alert_daily_summary, alert_error
+from src.live.notify import (
+    Alert,
+    Notifier,
+    RedactingNotifier,
+    Severity,
+    alert_daily_summary,
+    alert_error,
+)
 from src.live.position_manager import PositionManager
 from src.live.prereg import PreregTracker, enforce_stop
 from src.live.risk import RiskManager
@@ -159,6 +166,9 @@ class LiveDaemon:
         self.broker = broker
         self.md = market_data
         self.poller = poller
+        if cfg.alerts.redact_amounts:
+            # ntfy topics are public-by-name: no $ / balances / quantities
+            notifier = RedactingNotifier(notifier)
         self.notifier = notifier
         self.clock = clock
         self.cal = cal
@@ -719,7 +729,8 @@ class LiveDaemon:
             self.notifier.send(
                 Alert(
                     f"SIGNAL {ev.ticker}",
-                    f"{ev.owner_name} ({','.join(ev.roles)}) bought ${ev.value or 0:,.0f}; "
+                    f"{ev.owner_name} ({','.join(ev.roles)}) insider purchase "
+                    f"{(ev.value or 0) / 1e3:,.0f}k USD (SEC Form 4); "
                     f"cluster={ctx.cluster_count}; entry={sig.session} at "
                     f"{to_et(sig.not_before).strftime('%Y-%m-%d %H:%M ET') if sig.not_before else '?'}",
                     Severity.INFO,
@@ -746,7 +757,8 @@ class LiveDaemon:
         lines = [
             f"mode: {'paper' if self.cfg.paper else 'LIVE'}",
             f"signals: {sum(s.accepted for s in sigs)} accepted / {len(sigs)} purchase events",
-            f"closed today: {len(closed)}  realized P&L: {pnl:,.2f}",
+            f"closed today: {len(closed)}  realized P&L: {pnl:,.2f}"
+            + (f" ({pnl / start_eq:+.2%} of equity)" if start_eq else ""),
             f"open positions: {len(active)} " + ", ".join(p.symbol for p in active),
             f"kill switch: {'ACTIVE - ' + str(ks.reason) if ks.active else 'off'}",
             f"circuit breaker: {'OPEN' if self.risk.breaker.is_open() else 'closed'}",
