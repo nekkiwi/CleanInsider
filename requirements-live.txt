@@ -1,0 +1,29 @@
+# requirements-live.txt -- runtime dependencies for the live trading daemon ONLY
+# (run_live.py / src/live). Research, training and scraping deps live in
+# requirements.txt / requirements-research.txt; dev/test tools live in
+# requirements-live-dev.txt.
+#
+# Pinned to the versions validated in the dev venv. Docker image uses
+# python:3.12-slim because PyYAML 6.0.1 ships no CPython 3.13 manylinux wheels.
+#
+#   pip install -r requirements-live.txt
+
+# --- direct dependencies ---------------------------------------------------
+alpaca-py==0.43.2
+requests==2.34.2
+PyYAML==6.0.1
+pydantic==2.12.5
+exchange_calendars==4.13.4
+pandas==2.3.1
+numpy==2.3.2
+python-dotenv==1.2.1
+tzdata==2025.2
+
+# --- exchange_calendars transitive deps (pinned for reproducibility) -------
+pyluach==2.3.0
+korean_lunar_calendar==0.4.0
+toolz==1.2.0
+python-dateutil==2.9.0.post0
+
+# alpaca-py's msgpack/sseclient-py/websockets are left to the resolver
+# (the dev venv's msgpack 1.0.3 has no wheels for CPython >= 3.11).

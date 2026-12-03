@@ -1,0 +1,721 @@
+"""Always-on live daemon: EDGAR poll -> signals -> orders -> exits -> report.
+
+``tick()`` performs every task that is due at ``clock.now()`` and returns how
+long to sleep; ``run()`` loops it until a stop request (SIGINT/SIGTERM) or the
+optional max runtime (GitHub Actions mode). Every task runs inside ``_guard``:
+an unexpected exception is logged with traceback, alerted, and counted toward
+the circuit breaker (which blocks NEW ENTRIES); it never kills the loop.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import socket
+import time
+from dataclasses import replace
+from datetime import date, datetime, timedelta
+from typing import Callable, Optional, Protocol
+
+from src.live.broker import Broker, BrokerError
+from src.live.config import LiveConfig
+from src.live.control import (
+    ControlError,
+    ControlPlane,
+    ControlState,
+    FileControlPlane,
+    LeaseHeld,
+    acquire_lease,
+    mark_flatten_done,
+    release_lease,
+    set_kill,
+)
+from src.live.edgar_feed import FetchResult
+from src.live.execution import ExecutionEngine
+from src.live.market_calendar import ET, Clock, MarketCalendar, to_et
+from src.live.market_data import MarketData
+from src.live.notify import Alert, Notifier, Severity, alert_daily_summary, alert_error
+from src.live.position_manager import PositionManager
+from src.live.risk import RiskManager
+from src.live.signal import (
+    SignalContext,
+    build_context,
+    evaluate,
+    event_from_filing,
+    plan_entry,
+)
+from src.live.state_sync import (
+    NoopStateSync,
+    StateSync,
+    StateSyncConflict,
+    StateSyncError,
+)
+from src.live.store import EventRow, SignalRow, Store
+
+log = logging.getLogger(__name__)
+
+LEASE_RETRY_S = 10.0
+MAX_DECIDE_RETRIES = 3
+
+
+def acquire_control_lease(
+    control: ControlPlane,
+    holder: str,
+    ttl_s: float,
+    wait_s: float,
+    clock: Clock,
+    sleep: Callable[[float], None],
+    notifier: Notifier,
+) -> Optional[ControlState]:
+    """Take the cross-host trading lease (control plane), waiting up to wait_s.
+
+    Must happen BEFORE pulling state, so a new session never starts from a
+    snapshot the previous holder is still about to overwrite.
+    """
+    waited = 0.0
+    while True:
+        now = clock.now()
+        try:
+            return control.update(
+                lambda s: acquire_lease(s, holder, ttl_s, now), "lease acquire"
+            )
+        except LeaseHeld as e:
+            other = e.holder
+        except ControlError as e:
+            notifier.send(
+                alert_error(
+                    "control plane unreachable at startup", e, Severity.CRITICAL
+                )
+            )
+            return None
+        if waited >= wait_s:
+            notifier.send(
+                Alert(
+                    "Lease held by another instance",
+                    f"{other} holds the trading lease; {holder} exiting.",
+                    Severity.CRITICAL,
+                    ("lease",),
+                )
+            )
+            return None
+        log.warning("lease busy; waiting", extra={"holder": other})
+        sleep(LEASE_RETRY_S)
+        waited += LEASE_RETRY_S
+
+
+class Poller(Protocol):
+    def poll_once(self) -> list[FetchResult]: ...
+
+
+def parse_duration(s: str) -> timedelta:
+    """'5h45m', '90m', '30s', '1h' -> timedelta."""
+    m = re.fullmatch(r"\s*(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+)s)?\s*", s or "")
+    if not m or not any(m.groups()):
+        raise ValueError(f"bad duration {s!r} (use e.g. 5h45m)")
+    h, mi, se = (int(x) if x else 0 for x in m.groups())
+    return timedelta(hours=h, minutes=mi, seconds=se)
+
+
+def default_holder_id() -> str:
+    run = os.environ.get("GITHUB_RUN_ID")
+    return f"{socket.gethostname()}-{os.getpid()}" + (f"-gha{run}" if run else "")
+
+
+class LiveDaemon:
+    def __init__(
+        self,
+        cfg: LiveConfig,
+        store: Store,
+        broker: Broker,
+        market_data: MarketData,
+        poller: Poller,
+        notifier: Notifier,
+        clock: Clock,
+        cal: MarketCalendar,
+        state_sync: StateSync | None = None,
+        holder_id: str | None = None,
+        max_runtime: timedelta | None = None,
+        exit_when_done: bool = False,
+        sleep: Callable[[float], None] = time.sleep,
+        control: ControlPlane | None = None,
+        lease_held: bool = False,
+    ) -> None:
+        self.cfg = cfg
+        self.store = store
+        self.broker = broker
+        self.md = market_data
+        self.poller = poller
+        self.notifier = notifier
+        self.clock = clock
+        self.cal = cal
+        self.sync = state_sync or NoopStateSync()
+        self.holder = holder_id or default_holder_id()
+        self.max_runtime = max_runtime
+        # GitHub Actions: stop once today's daily report is out (saves minutes)
+        self.exit_when_done = exit_when_done
+        self._sleep = sleep
+        self.risk = RiskManager(store, cfg.risk, notifier, clock)
+        self.execution = ExecutionEngine(
+            broker, store, market_data, self.risk, cal, cfg, notifier, clock
+        )
+        self.pm = PositionManager(broker, store, cal, cfg, notifier, self.risk, clock)
+        self._stop = False
+        self._started_at: datetime | None = None
+        self._last: dict[str, datetime] = {}
+        self._feed_failures = 0
+        self.control: ControlPlane = control or FileControlPlane(
+            store.path.parent / "control.json"
+        )
+        self._lease_held = lease_held
+        self._lease_until: datetime | None = None
+        # lease lost / state branch moved by another writer: never write again
+        self._fenced = False
+
+    # ------------------------------------------------------------------ #
+    def request_stop(self, *_: object) -> None:
+        log.info("stop requested")
+        self._stop = True
+
+    def _due(self, key: str, every_s: float, now: datetime) -> bool:
+        last = self._last.get(key)
+        if last is None or (now - last).total_seconds() >= every_s:
+            self._last[key] = now
+            return True
+        return False
+
+    def _guard(self, name: str, fn: Callable[[], object]) -> None:
+        try:
+            fn()
+        except BrokerError as e:
+            self.risk.record_api_error(f"{name}: {e}", e)
+        except Exception as e:  # noqa: BLE001 - loop must survive; fail safe below
+            log.exception("task failed", extra={"task": name})
+            self.risk.record_api_error(f"{name}: {type(e).__name__}: {e}", e)
+            self.notifier.send(alert_error(f"task {name}", e))
+
+    # ------------------------------------------------------------------ #
+    # lifecycle
+    # ------------------------------------------------------------------ #
+    def acquire_lease(self) -> bool:
+        st = acquire_control_lease(
+            self.control,
+            self.holder,
+            self.cfg.state_sync.lease_ttl_s,
+            0.0 if self._stop else self.cfg.state_sync.lease_wait_s,
+            self.clock,
+            self._sleep,
+            self.notifier,
+        )
+        if st is None:
+            return False
+        self._lease_held = True
+        self._lease_until = st.lease.expires_at if st.lease else None
+        return True
+
+    def startup(self) -> bool:
+        self._started_at = self.clock.now()
+        if not self._lease_held and not self.acquire_lease():
+            return False
+        self.store.heartbeat("daemon", self._started_at, "starting")
+        # Apply operator commands (kill / flatten / reset) before anything else.
+        self._guard("control", self._control_sync)
+        if self._stop:
+            return False
+        # Lost/stale local state is non-fatal: rebuild from the broker first.
+        self._guard("reconcile", self.pm.reconcile)
+        self._guard("sync_orders", self.pm.sync_orders)
+        self._guard("equity", self._update_equity)
+        # GTC bracket entries may have outlived a crash: cancel stale ones now
+        self._guard("cancel_stale", self.execution.cancel_stale_entries)
+        if (
+            self.cfg.execution.exit_protection == "none"
+            or not self.cfg.strategy.protection_enabled
+        ):
+            log.warning("TP/SL protection is OFF; positions exit by time only")
+            self.notifier.send(
+                Alert(
+                    "Protection OFF",
+                    "take_profit/stop_loss or exit_protection disabled: positions are "
+                    "protected by the time exit only.",
+                    Severity.WARNING,
+                    ("config",),
+                )
+            )
+        mode = "PAPER" if self.cfg.paper else "LIVE"
+        self.notifier.send(
+            Alert(
+                f"Daemon started ({mode})",
+                f"holder={self.holder}",
+                Severity.LOW,
+                ("start",),
+            )
+        )
+        return True
+
+    def shutdown(self) -> None:
+        now = self.clock.now()
+        try:
+            self.store.heartbeat("daemon", now, "stopped")
+        finally:
+            if self._fenced:
+                log.critical("fenced: skipping final push and lease release")
+                return
+            # push the final snapshot BEFORE releasing the lease: the next
+            # holder pulls state only after it acquires the lease
+            self._push_state("shutdown")
+            try:
+                self.control.update(
+                    lambda s: release_lease(s, self.holder, now), "lease release"
+                )
+            except ControlError as e:
+                log.error("lease release failed", extra={"error": str(e)})
+        log.info("daemon stopped")
+
+    # ------------------------------------------------------------------ #
+    # control plane
+    # ------------------------------------------------------------------ #
+    def _control_sync(self) -> None:
+        """Renew the lease, push a locally tripped kill switch, and apply
+        operator commands (kill / reset / flatten) from the control plane."""
+        now = self.clock.now()
+        local = self.store.kill_switch()
+        ttl = self.cfg.state_sync.lease_ttl_s
+
+        def fn(s: ControlState) -> ControlState:
+            s = acquire_lease(s, self.holder, ttl, now)
+            reset_after_trip = (
+                s.kill_reset_at is not None
+                and local.tripped_at is not None
+                and s.kill_reset_at >= local.tripped_at
+            )
+            if local.active and not s.kill_switch and not reset_after_trip:
+                s = set_kill(s, local.reason or "daemon", self.holder, now)
+            return s
+
+        try:
+            st = self.control.update(fn, "lease renew")
+        except LeaseHeld as e:
+            self.notifier.send(
+                Alert(
+                    "Lease lost",
+                    f"now held by {e.holder}; stopping",
+                    Severity.CRITICAL,
+                    ("lease",),
+                )
+            )
+            self._stop = True
+            self._fenced = True
+            return
+        except ControlError as e:
+            log.error("control sync failed", extra={"error": str(e)})
+            self.risk.record_api_error(f"control: {e}", e)
+            if self._lease_until is not None and now >= self._lease_until - timedelta(
+                seconds=30
+            ):
+                self.notifier.send(
+                    alert_error(
+                        "control plane unreachable; lease expiring, stopping",
+                        e,
+                        Severity.CRITICAL,
+                    )
+                )
+                self._stop = True
+            return
+        self._lease_until = st.lease.expires_at if st.lease else None
+        self._apply_control(st, now)
+
+    def _apply_control(self, st: ControlState, now: datetime) -> None:
+        local = self.store.kill_switch()
+        if st.kill_switch and not local.active:
+            self.risk.trip_kill_switch(
+                f"control: {st.kill_reason or 'operator'} (by {st.kill_set_by or '?'})"
+            )
+        elif (
+            not st.kill_switch
+            and local.active
+            and st.kill_reset_at is not None
+            and local.tripped_at is not None
+            and st.kill_reset_at >= local.tripped_at
+        ):
+            rebase: float | None = None
+            try:
+                rebase = self.broker.get_account().equity
+            except BrokerError as e:
+                log.warning("reset without HWM rebase", extra={"error": str(e)})
+            self.store.reset_kill_switch(st.kill_reset_by or "control", now, rebase)
+            self.notifier.send(
+                Alert(
+                    "Kill switch reset",
+                    f"by {st.kill_reset_by}; high-water rebased to {rebase}",
+                    Severity.WARNING,
+                    ("kill_switch",),
+                )
+            )
+        if st.flatten_pending:
+            self.risk.trip_kill_switch(
+                f"operator flatten (by {st.flatten_requested_by})"
+            )
+            if not self.cal.is_regular_hours(now):
+                log.warning("flatten requested; waiting for regular hours")
+                return
+            n = self.pm.flatten_all()
+            if self.pm.all_exiting():
+                rid = st.flatten_request_id or ""
+                self.control.update(lambda s: mark_flatten_done(s, rid), "flatten done")
+                self.notifier.send(
+                    Alert(
+                        "Flatten executed",
+                        f"{n} exits submitted",
+                        Severity.CRITICAL,
+                        ("flatten",),
+                    )
+                )
+
+    def run(self) -> int:
+        if not self.startup():
+            return 3
+        try:
+            while not self._stop:
+                if (
+                    self.max_runtime
+                    and self._started_at
+                    and (self.clock.now() - self._started_at >= self.max_runtime)
+                ):
+                    log.info("max runtime reached; exiting for handoff")
+                    break
+                if self.exit_when_done and self._day_done():
+                    log.info("daily report sent and market closed; exiting")
+                    break
+                delay = self.tick()
+                self._sleep(delay)
+        finally:
+            self.shutdown()
+        return 0
+
+    # ------------------------------------------------------------------ #
+    # the loop body
+    # ------------------------------------------------------------------ #
+    def tick(self) -> float:
+        now = self.clock.now()
+        et = to_et(now)
+        today = et.date()
+        trading_day = self.cal.is_trading_day(today)
+        sched = self.cfg.schedule
+        in_poll_window = trading_day and sched.poll_start <= et.time() < sched.poll_end
+        market_active = trading_day and (
+            self.cal.is_regular_hours(now) or self.cal.is_extended_hours(now)
+        )
+
+        if self._due("heartbeat", 5, now):
+            self._guard(
+                "heartbeat",
+                lambda: self.store.heartbeat(
+                    "daemon", now, "active" if in_poll_window else "idle"
+                ),
+            )
+        if self._due("control", self.cfg.state_sync.control_poll_s, now):
+            self._guard("control", self._control_sync)
+            if self._stop:
+                return 0.0
+
+        if in_poll_window and self._poll_due(now):
+            self._guard("poll", self.poll_feed)
+        if market_active:
+            self._guard("entries", self.execution.process_pending)
+            if self._due("orders", self.cfg.execution.order_sync_interval_s, now):
+                self._guard("sync_orders", self.pm.sync_orders)
+                self._guard("cancel_stale", self.execution.cancel_stale_entries)
+                self._guard("protect", self.pm.ensure_protection)
+                self._guard("time_exits", self.pm.run_time_exits)
+        if (market_active or in_poll_window) and self._due(
+            "reconcile", self.cfg.execution.reconcile_interval_min * 60, now
+        ):
+            self._guard("reconcile", self.pm.reconcile)
+            self._guard("equity", self._update_equity)
+        if trading_day and et.time() >= sched.daily_report:
+            self._guard("daily_report", lambda: self.daily_report(today))
+        if self._due("state_push", self.cfg.state_sync.push_interval_min * 60, now):
+            self._push_state("periodic")
+        return 1.0 if (in_poll_window or market_active) else sched.idle_sleep_s
+
+    def _day_done(self) -> bool:
+        now = self.clock.now()
+        et = to_et(now)
+        if not self.cal.is_trading_day(et.date()):
+            return True
+        reported = self.store.kv_get("last_daily_report") == et.date().isoformat()
+        return (
+            reported
+            and not self.cal.is_extended_hours(now)
+            and not (self.cal.is_regular_hours(now))
+        )
+
+    def _poll_due(self, now: datetime) -> bool:
+        base = self.cfg.sec.poll_interval_s
+        backoff = (
+            min(base * (2**self._feed_failures), 300.0) if self._feed_failures else base
+        )
+        return self._due("poll", backoff, now)
+
+    def _push_state(self, reason: str) -> None:
+        if self._fenced:
+            return
+        try:
+            self.sync.push(self.store, reason)
+        except StateSyncConflict as e:
+            # another writer moved the state branch: never overwrite it; stop
+            log.critical("state conflict; stopping", extra={"error": str(e)})
+            self.notifier.send(
+                alert_error("state conflict: another writer", e, Severity.CRITICAL)
+            )
+            self._stop = True
+            self._fenced = True
+        except StateSyncError as e:
+            log.error("state push failed", extra={"error": str(e)})
+            self.notifier.send(alert_error("state push", e))
+
+    def _update_equity(self) -> None:
+        acct = self.broker.get_account()
+        self.risk.record_api_success()
+        self.risk.update_equity(acct)
+        if (
+            self.cfg.risk.flatten_on_kill
+            and self.risk.kill_switch_active()
+            and self.cal.is_regular_hours(self.clock.now())
+            and self.store.active_positions()
+        ):
+            ks = self.store.kill_switch()
+            key = f"flattened_for_kill:{ks.tripped_at.isoformat() if ks.tripped_at else ''}"
+            if self.store.kv_get(key) is None:
+                n = self.pm.flatten_all()
+                if not self.pm.all_exiting():
+                    return  # some exits not working yet: retry next pass
+                self.store.kv_set(key, self.clock.now().isoformat())
+                self.notifier.send(
+                    Alert(
+                        "Flattened on kill switch",
+                        f"{n} exits submitted",
+                        Severity.CRITICAL,
+                        ("kill_switch",),
+                    )
+                )
+
+    # ------------------------------------------------------------------ #
+    # feed -> events -> signals
+    # ------------------------------------------------------------------ #
+    def poll_feed(self) -> None:
+        try:
+            results = self.poller.poll_once()
+        except (
+            Exception
+        ) as e:  # noqa: BLE001 - feed outage: back off + alert, never crash
+            self._feed_failures += 1
+            log.warning(
+                "feed poll failed",
+                extra={"failures": self._feed_failures, "error": str(e)},
+            )
+            if self._feed_failures in (5, 20, 100):
+                self.notifier.send(
+                    alert_error(f"EDGAR feed down x{self._feed_failures}", e)
+                )
+            return
+        self._feed_failures = 0
+        for r in results:
+            self.handle_filing(r)
+        self._retry_failed_decisions()
+
+    def _retry_failed_decisions(self) -> None:
+        for acc in self.store.filings_with_status("decide_error"):
+            ev = self.store.get_event(acc)
+            if ev is None or self.store.get_signal(acc) is not None:
+                self.store.record_filing(acc, "parsed" if ev else "error")
+                continue
+            self._decide_guarded(ev)
+
+    def handle_filing(self, r: FetchResult) -> Optional[SignalRow]:
+        acc = r.entry.accession
+        if r.error or r.filing is None:
+            self.store.record_filing(
+                acc, "parse_error", error=(r.error or "no filing")[:500]
+            )
+            return None
+        f = r.filing
+        ev = event_from_filing(f)
+        if ev is not None:
+            self.store.upsert_event(ev)
+        self.store.record_filing(
+            acc,
+            "parsed" if ev else "ignored",
+            ticker=f.ticker or None,
+            issuer_cik=f.issuer_cik,
+            issuer_name=f.issuer_name,
+            accepted_at=f.accepted_at,
+            document_type=f.document_type,
+        )
+        if ev is None:
+            return None
+        return self._decide_guarded(ev)
+
+    def _decide_guarded(self, ev: EventRow) -> Optional[SignalRow]:
+        """A data/API error must not lose the signal: keep it retryable
+        (bounded), then mark it 'error' and alert."""
+        try:
+            sig = self.decide(ev, self.clock.now())
+        except Exception as e:  # noqa: BLE001 - retried below, never silent
+            key = f"decide_retries:{ev.accession}"
+            n = int(self.store.kv_get(key) or 0) + 1
+            self.store.kv_set(key, str(n))
+            final = n >= MAX_DECIDE_RETRIES
+            self.store.record_filing(
+                ev.accession,
+                "error" if final else "decide_error",
+                error=f"{type(e).__name__}: {e}"[:500],
+            )
+            log.exception("decide failed", extra={"accession": ev.accession, "try": n})
+            self.risk.record_api_error(f"decide {ev.ticker}: {e}", e)
+            if final:
+                self.notifier.send(
+                    alert_error(f"signal lost {ev.ticker} {ev.accession}", e)
+                )
+            return None
+        self.store.record_filing(ev.accession, "parsed")
+        return sig
+
+    def decide(self, ev: EventRow, now: datetime) -> SignalRow:
+        s = self.cfg.strategy
+        history = self.store.events_for_issuer(
+            ev.issuer_cik,
+            ev.accepted_at - timedelta(days=s.cluster_window_days),
+            ev.accepted_at,
+        )
+        held = {p.symbol for p in self.store.active_positions()} | {
+            o.symbol for o in self.store.open_orders(purpose="entry")
+        }
+        last_entry = self.store.last_entry_signal_time(ev.ticker)
+        # Cheap filters first; fetch bars only if everything else passes.
+        ctx = build_context(
+            ev,
+            history=history,
+            bars=[],
+            cfg=s,
+            cal=self.cal,
+            last_entry_at=last_entry,
+            held_symbols=held,
+        )
+        ok, reasons = evaluate(ev, ctx, s)
+        if reasons == ("no_daily_bars",):
+            bars = self.md.daily_bars(
+                ev.ticker, to_et(now).date(), s.universe.adv_lookback_days
+            )
+            ctx = replace(
+                ctx,
+                stats=build_context(
+                    ev,
+                    history=[],
+                    bars=bars,
+                    cfg=s,
+                    cal=self.cal,
+                    last_entry_at=None,
+                    held_symbols=set(),
+                ).stats,
+            )
+            ok, reasons = evaluate(ev, ctx, s)
+        elif not ok:
+            # bars were never fetched; don't report that as a failure reason
+            reasons = tuple(r for r in reasons if r != "no_daily_bars")
+        plan = None
+        if ok:
+            gate = self.risk.entries_allowed()
+            if not gate.ok:
+                ok, reasons = False, tuple(f"gate:{r}" for r in gate.reasons)
+        if ok:
+            plan, skip = plan_entry(
+                ev.accepted_at, now, s, self.cal, self.cfg.execution.quote_wait_s
+            )
+            if skip:
+                ok, reasons = False, (skip,)
+        sig = SignalRow(
+            accession=ev.accession,
+            ticker=ev.ticker,
+            issuer_cik=ev.issuer_cik,
+            decided_at=now,
+            accepted=ok,
+            reasons=reasons,
+            session=plan.session if plan else None,
+            not_before=plan.not_before if plan else None,
+            deadline=plan.deadline if plan else None,
+            status="pending" if ok else "skipped",
+            detail=_ctx_detail(ctx, ev),
+        )
+        self.store.upsert_signal(sig)
+        log.info(
+            "signal",
+            extra={
+                "accession": ev.accession,
+                "ticker": ev.ticker,
+                "accepted": ok,
+                "reasons": list(reasons),
+            },
+        )
+        if ok:
+            self.notifier.send(
+                Alert(
+                    f"SIGNAL {ev.ticker}",
+                    f"{ev.owner_name} ({','.join(ev.roles)}) bought ${ev.value or 0:,.0f}; "
+                    f"cluster={ctx.cluster_count}; entry={sig.session} at "
+                    f"{to_et(sig.not_before).strftime('%Y-%m-%d %H:%M ET') if sig.not_before else '?'}",
+                    Severity.INFO,
+                    ("signal",),
+                )
+            )
+            if plan and plan.session in ("rth", "ext"):
+                self._guard("entries", self.execution.process_pending)
+        return sig
+
+    # ------------------------------------------------------------------ #
+    def daily_report(self, day: date) -> bool:
+        key = "last_daily_report"
+        if self.store.kv_get(key) == day.isoformat():
+            return False
+        start = datetime.combine(day, datetime.min.time(), ET)
+        end = start + timedelta(days=1)
+        sigs = self.store.signals_between(start, end)
+        closed = self.store.positions_closed_between(start, end)
+        active = self.store.active_positions()
+        pnl = sum(p.realized_pnl or 0.0 for p in closed)
+        ks = self.store.kill_switch()
+        start_eq = self.store.day_start_equity(day)
+        lines = [
+            f"mode: {'paper' if self.cfg.paper else 'LIVE'}",
+            f"signals: {sum(s.accepted for s in sigs)} accepted / {len(sigs)} purchase events",
+            f"closed today: {len(closed)}  realized P&L: {pnl:,.2f}",
+            f"open positions: {len(active)} " + ", ".join(p.symbol for p in active),
+            f"kill switch: {'ACTIVE - ' + str(ks.reason) if ks.active else 'off'}",
+            f"circuit breaker: {'OPEN' if self.risk.breaker.is_open() else 'closed'}",
+        ]
+        try:
+            acct = self.broker.get_account()
+            ret = (acct.equity / start_eq - 1) if start_eq else None
+            lines.append(
+                f"equity: {acct.equity:,.2f}"
+                + (f" ({ret:+.2%} today)" if ret is not None else "")
+            )
+        except BrokerError as e:
+            lines.append(f"equity: unavailable ({e})")
+        self.notifier.send(alert_daily_summary(lines, day.isoformat()))
+        log.info("daily report", extra={"lines": lines})
+        self.store.kv_set(key, day.isoformat())
+        return True
+
+
+def _ctx_detail(ctx: SignalContext, ev: EventRow) -> dict:
+    return {
+        "cluster": ctx.cluster_count,
+        "last_close": ctx.stats.last_close if ctx.stats else None,
+        "median_dollar_volume": ctx.stats.median_dollar_volume if ctx.stats else None,
+        "roles": list(ev.roles),
+        "value": ev.value,
+        "owner": ev.owner_name,
+        "accepted_at": ev.accepted_at.isoformat(),
+    }

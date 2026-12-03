@@ -1,0 +1,194 @@
+"""Typed configuration for the v2 live daemon (YAML at ``config/live.yaml``).
+
+Every strategy/risk/execution parameter lives here so research outcomes change
+CONFIG, not code. Secrets never live in YAML: Alpaca keys come from the
+environment. Live (non-paper) trading needs two keys: ``paper: false`` in YAML
+AND env ``LIVE_TRADING_CONFIRMED=yes``.
+"""
+
+from __future__ import annotations
+
+import os
+from datetime import time
+from pathlib import Path
+from typing import Literal, Mapping, Optional
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from src.live.edgar_feed import DEFAULT_FEED_URL
+
+DEFAULT_CONFIG_PATH = Path("config/live.yaml")
+LIVE_CONFIRM_ENV = "LIVE_TRADING_CONFIRMED"
+
+
+class LiveTradingNotConfirmed(RuntimeError):
+    """Raised when paper=false but the env confirmation key is missing."""
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class SecConfig(_Strict):
+    user_agent: str = "CleanInsiderBot admin@example.com"
+    feed_url: str = DEFAULT_FEED_URL
+    poll_interval_s: float = Field(15.0, ge=5.0)
+    max_requests_per_s: float = Field(8.0, gt=0, le=10.0)
+
+    @field_validator("user_agent")
+    @classmethod
+    def _ua_has_contact(cls, v: str) -> str:
+        if "@" not in v or len(v.split()) < 2:
+            raise ValueError("sec.user_agent must be '<AppName> <contact email>'")
+        return v
+
+
+class UniverseConfig(_Strict):
+    min_price: float = Field(10.0, ge=0)
+    min_median_dollar_volume: float = Field(5_000_000.0, ge=0)
+    adv_lookback_days: int = Field(20, ge=1, le=252)
+
+
+class StrategyConfig(_Strict):
+    universe: UniverseConfig = UniverseConfig()
+    # Roles the FILER must hold (any of). Empty list = no role filter.
+    roles: list[Literal["CEO", "CFO", "COO", "PRES", "DIR", "TENPCT", "OFFICER"]] = [
+        "CEO",
+        "CFO",
+    ]
+    cluster_window_days: int = Field(30, ge=1)
+    # Distinct insiders buying the same issuer inside the window, point-in-time,
+    # INCLUDING the current filer. 1 disables the cluster rule.
+    min_cluster_insiders: int = Field(2, ge=1)
+    min_transaction_value: float = Field(0.0, ge=0)
+    exclude_10b5_1: bool = True
+    entry_mode: Literal["immediate", "next_open"] = "immediate"
+    allow_extended_hours: bool = False
+    # An "immediate" signal older than this (acceptance -> processing) is
+    # skipped, e.g. filings caught up after a restart.
+    max_entry_delay_minutes: float = Field(30.0, gt=0)
+    hold_days: int = Field(5, ge=1)
+    take_profit: Optional[float] = Field(0.05, gt=0)
+    stop_loss: Optional[float] = Field(-0.05, lt=0)
+    cooldown_days: int = Field(5, ge=0)  # trading days per issuer
+
+    @model_validator(mode="after")
+    def _tp_sl_pair(self) -> "StrategyConfig":
+        # The OCO needs both legs; one null would silently disable ALL
+        # protection, so require both or neither (neither = time exit only).
+        if (self.take_profit is None) != (self.stop_loss is None):
+            raise ValueError("take_profit and stop_loss must both be set or both null")
+        return self
+
+    @property
+    def protection_enabled(self) -> bool:
+        return self.take_profit is not None and self.stop_loss is not None
+
+
+class RiskConfig(_Strict):
+    per_name_pct: float = Field(0.05, gt=0, le=0.25)
+    max_positions: int = Field(10, ge=1)
+    max_gross_exposure: float = Field(1.0, gt=0, le=1.0)
+    daily_loss_limit_pct: float = Field(0.03, gt=0, lt=1)
+    max_drawdown_pct: float = Field(0.15, gt=0, lt=1)
+    max_orders_per_day: int = Field(10, ge=1)
+    flatten_on_kill: bool = False
+    circuit_breaker_errors: int = Field(5, ge=1)
+    circuit_breaker_window_s: float = Field(300.0, gt=0)
+    circuit_breaker_cooldown_s: float = Field(900.0, gt=0)
+
+
+class ExecutionConfig(_Strict):
+    exit_protection: Literal["oco_after_fill", "bracket", "none"] = "oco_after_fill"
+    limit_buffer_bps: float = Field(20.0, ge=0)
+    max_buffer_bps: float = Field(50.0, ge=0)
+    max_spread_pct: float = Field(0.02, gt=0)
+    max_quote_age_s: float = Field(30.0, gt=0)
+    max_trade_age_s: float = Field(120.0, gt=0)
+    max_bar_age_s: float = Field(180.0, gt=0)
+    # Give up on a signal if no usable price appears within this window.
+    quote_wait_s: float = Field(120.0, ge=0)
+    cancel_unfilled_after_min: float = Field(10.0, gt=0)
+    exit_minutes_before_close: int = Field(10, ge=1, le=120)
+    reconcile_interval_min: float = Field(5.0, gt=0)
+    order_sync_interval_s: float = Field(15.0, gt=0)
+    orphan_lookback_days: int = Field(45, ge=1)
+
+    @model_validator(mode="after")
+    def _buffer_cap(self) -> "ExecutionConfig":
+        if self.limit_buffer_bps > self.max_buffer_bps:
+            raise ValueError("limit_buffer_bps must be <= max_buffer_bps")
+        return self
+
+
+class ScheduleConfig(_Strict):
+    poll_start: time = time(6, 0)
+    poll_end: time = time(20, 0)
+    daily_report: time = time(20, 5)
+    idle_sleep_s: float = Field(30.0, gt=0)
+
+
+class StorageConfig(_Strict):
+    db_path: Path = Path("state/live.db")
+    log_dir: Path = Path("logs/live")
+
+
+class StateSyncConfig(_Strict):
+    backend: Literal["none", "git"] = "none"
+    git_branch: str = "live-state"
+    git_remote: str = "origin"
+    # Control plane (kill switch / flatten request / instance lease) lives
+    # OUTSIDE the synced DB so CLI commands and other hosts reach the daemon.
+    control_branch: str = "live-control"
+    control_poll_s: float = Field(60.0, ge=10.0)
+    repo_dir: Path = Path(".")
+    push_interval_min: float = Field(10.0, gt=0)
+    lease_ttl_s: float = Field(180.0, ge=30)
+    lease_wait_s: float = Field(900.0, ge=0)
+
+
+class LiveConfig(_Strict):
+    paper: bool = True
+    sec: SecConfig = SecConfig()
+    strategy: StrategyConfig = StrategyConfig()
+    risk: RiskConfig = RiskConfig()
+    execution: ExecutionConfig = ExecutionConfig()
+    schedule: ScheduleConfig = ScheduleConfig()
+    storage: StorageConfig = StorageConfig()
+    state_sync: StateSyncConfig = StateSyncConfig()
+
+
+def load_config(
+    path: Path | str | None = None, env: Mapping[str, str] | None = None
+) -> LiveConfig:
+    """Load YAML config (missing file -> defaults) and apply env overrides.
+
+    Env overrides: ``SEC_USER_AGENT`` -> sec.user_agent, ``PAPER_MODE=true``
+    forces paper (it can only make the config SAFER, never enable live).
+    """
+    env = os.environ if env is None else env
+    p = Path(path) if path is not None else DEFAULT_CONFIG_PATH
+    raw: dict = {}
+    if p.exists():
+        loaded = yaml.safe_load(p.read_text(encoding="utf-8"))
+        if loaded is not None and not isinstance(loaded, dict):
+            raise ValueError(f"{p}: top level must be a mapping")
+        raw = loaded or {}
+    ua = env.get("SEC_USER_AGENT", "").strip()
+    if ua:
+        raw.setdefault("sec", {})["user_agent"] = ua
+    if env.get("PAPER_MODE", "").strip().lower() in {"1", "true", "yes"}:
+        raw["paper"] = True
+    return LiveConfig.model_validate(raw)
+
+
+def assert_trading_mode_allowed(
+    cfg: LiveConfig, env: Mapping[str, str] | None = None
+) -> None:
+    """Refuse live trading unless the explicit env confirmation is present."""
+    env = os.environ if env is None else env
+    if not cfg.paper and env.get(LIVE_CONFIRM_ENV, "").strip().lower() != "yes":
+        raise LiveTradingNotConfirmed(
+            f"paper=false requires env {LIVE_CONFIRM_ENV}=yes; refusing to start"
+        )

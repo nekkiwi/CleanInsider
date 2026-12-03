@@ -1,0 +1,127 @@
+name: Live daemon (paper)
+
+# Runs the v2 event-driven daemon (run_live.py) on GitHub-hosted runners in
+# back-to-back sessions. State (SQLite) survives between sessions via the
+# orphan branch `live-state` (pulled on start, pushed with --force-with-lease
+# periodically and on exit by src/live/state_sync.py); kill switch, flatten
+# requests and the instance lease live on the orphan branch `live-control`
+# (src/live/control.py). PAPER ONLY: PAPER_MODE is forced to "true"
+# and LIVE_TRADING_CONFIRMED is deliberately never set here.
+#
+# Coverage target: 05:45-20:15 America/New_York on weekdays (daemon polls
+# 06:00-20:00 ET). GitHub cron is UTC only and ignores DST:
+#   EDT (UTC-4): 05:45-20:15 ET = 09:45-00:15 UTC
+#   EST (UTC-5): 05:45-20:15 ET = 10:45-01:15 UTC
+#   union needed: 09:45-01:15 UTC (15.5 h) -> three sessions of <= 5h45m
+#     09:40 UTC  session 1  -> ~15:25 UTC
+#     15:20 UTC  session 2  queues behind session 1 (concurrency), runs to ~21:10
+#     21:00 UTC  session 3  queues behind session 2, runs to ~03:00 UTC
+#   Session 3 fires Mon-Fri 21:00 UTC = the SAME ET trading day (16:00/17:00 ET);
+#   it runs past midnight UTC but ends before midnight ET.
+# GitHub may start scheduled runs several minutes late (worse at :00 under
+# load); a late start just shifts the session and the next one queues behind
+# it. Each handoff leaves a ~1-2 min gap (runner boot + install + state pull).
+on:
+  schedule:
+    - cron: '40 9 * * 1-5'
+    - cron: '20 15 * * 1-5'
+    - cron: '0 21 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      max_runtime:
+        description: 'Daemon max runtime for this session (e.g. 5h45m, 30m)'
+        required: false
+        default: '5h45m'
+        type: string
+
+# Scheduled sessions share the `live-daemon` group: a new session waits (never
+# cancels the running one) until the previous session exits and pushes state.
+# GitHub keeps only ONE pending run per group, so a manual dispatch gets its own
+# group (`live-daemon-manual`) -- otherwise it would replace a queued scheduled
+# session. The real mutual exclusion is the control-plane lease on the
+# `live-control` branch (src/live/control.py): a manual run started while a
+# scheduled session holds the lease waits up to state_sync.lease_wait_s and then
+# refuses to start; state pushes use --force-with-lease, so an overlapping
+# writer aborts instead of overwriting state.
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && 'live-daemon-manual' || 'live-daemon' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write # push the live-state branch
+
+jobs:
+  daemon:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355 # 5h45m daemon + setup/teardown; hard runner cap is 6 h
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        # default shallow checkout is fine; the daemon fetches live-state itself
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: requirements-live.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-live.txt
+
+      - name: Configure git identity (state snapshots)
+        run: |
+          git config user.name "cleaninsider-bot"
+          git config user.email "cleaninsider-bot@users.noreply.github.com"
+
+      - name: Run live daemon
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          NTFY_SERVER: ${{ secrets.NTFY_SERVER }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          PAPER_MODE: 'true' # forced; LIVE_TRADING_CONFIRMED intentionally unset
+          STATE_SYNC_BACKEND: git
+          MAX_RUNTIME: ${{ inputs.max_runtime || '5h45m' }}
+        run: |
+          # --exit-when-done: stop after the 20:05 ET report (and immediately on
+          # market holidays) so evening/holiday sessions don't burn minutes.
+          python run_live.py run --config config/live.yaml --max-runtime "$MAX_RUNTIME" --exit-when-done
+
+      - name: Upload daemon logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: logs/live/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Alert on failure (ntfy)
+        # cancelled() also covers the job hitting timeout-minutes (hung daemon)
+        if: failure() || cancelled()
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          NTFY_SERVER: ${{ secrets.NTFY_SERVER }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          if [ -z "$NTFY_TOPIC" ]; then
+            echo "NTFY_TOPIC secret not set; skipping alert"
+            exit 0
+          fi
+          AUTH=()
+          if [ -n "$NTFY_TOKEN" ]; then AUTH=(-H "Authorization: Bearer $NTFY_TOKEN"); fi
+          curl -fsS -m 20 \
+            -H "Priority: high" \
+            -H "Title: CleanInsider live daemon ${JOB_STATUS}" \
+            -H "Tags: rotating_light" \
+            "${AUTH[@]}" \
+            -d "Live daemon session ${JOB_STATUS}: ${RUN_URL}" \
+            "${NTFY_SERVER:-https://ntfy.sh}/${NTFY_TOPIC}" || echo "ntfy alert failed"

@@ -1,0 +1,27 @@
+# CleanInsider live daemon. See deploy/README_LIVE.md.
+#   APP_UID=$(id -u) APP_GID=$(id -g) docker compose up -d --build
+services:
+  cleaninsider-live:
+    build:
+      context: .
+      args:
+        APP_UID: ${APP_UID:-1000}
+        APP_GID: ${APP_GID:-1000}
+    image: cleaninsider-live:latest
+    container_name: cleaninsider-live
+    restart: unless-stopped
+    init: true                # tini as PID 1: forwards SIGTERM, reaps zombies
+    env_file: .env            # ALPACA_*, notification channels; never commit
+    environment:
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./state:/app/state
+      - ./logs:/app/logs
+      - ./config:/app/config:ro
+    stop_signal: SIGTERM
+    stop_grace_period: 60s    # daemon finishes in-flight work on SIGTERM
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"

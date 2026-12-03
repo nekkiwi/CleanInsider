@@ -1,0 +1,60 @@
+name: Live daemon coverage watchdog
+
+# Independent check that some live daemon session holds the control-plane lease
+# (orphan branch `live-control`, see src/live/control.py) during the poll window
+# (06:00-20:00 ET, NYSE trading days). Catches gaps the daemon workflow cannot
+# report itself: a scheduled session that GitHub never started, a session stuck
+# in the queue, a runner that died without the failure step running.
+#
+# scripts/control_watchdog.py exits 0 outside the window / on holidays, so the
+# cron only needs to bracket it (UTC, DST-agnostic):
+#   06:00-20:00 ET = 10:00-24:00 UTC (EDT) / 11:00-01:00 UTC (EST)
+# Exit 1 = coverage gap (lease missing or expired > 10 min) or unreadable
+# control plane; --alert sends a CRITICAL ntfy alert and the job fails.
+on:
+  schedule:
+    - cron: '*/30 10-23 * * 1-5'
+    - cron: '*/30 0-1 * * 2-6' # Mon-Fri evening ET = Tue-Sat early UTC
+  workflow_dispatch:
+
+concurrency:
+  group: live-watchdog
+  cancel-in-progress: true
+
+permissions:
+  contents: read # fetch the live-control branch only
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: requirements-live.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-live.txt
+
+      - name: Configure git identity
+        run: |
+          git config user.name "cleaninsider-bot"
+          git config user.email "cleaninsider-bot@users.noreply.github.com"
+
+      - name: Check lease coverage
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          NTFY_SERVER: ${{ secrets.NTFY_SERVER }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          STATE_SYNC_BACKEND: git
+          PAPER_MODE: 'true'
+        run: python scripts/control_watchdog.py --config config/live.yaml --alert
