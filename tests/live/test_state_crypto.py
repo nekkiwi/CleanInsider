@@ -276,7 +276,9 @@ def test_gen_state_key_cli(capsys):
     import run_live
 
     assert run_live.main(["gen-state-key"]) == 0
-    key = capsys.readouterr().out.strip()
+    # on GitHub Actions the CLI first emits ::add-mask:: workflow commands
+    lines = capsys.readouterr().out.strip().splitlines()
+    key = [ln for ln in lines if not ln.startswith("::")][-1].strip()
     assert isinstance(StateCipher(key), StateCipher)
 
 
