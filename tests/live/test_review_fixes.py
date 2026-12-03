@@ -195,7 +195,7 @@ def test_h4_local_trip_is_mirrored_to_control_plane(tmp_path):
     env.daemon.risk.trip_kill_switch("drawdown 20%")
     env.daemon._control_sync()
     st = _plane(env).read()
-    assert st.kill_switch and st.kill_reason == "drawdown 20%"
+    assert st.kill_switch and st.kill_reason == "drawdown"  # public: code only
 
 
 # ------------------------------------------------------------------ H5

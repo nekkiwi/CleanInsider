@@ -140,15 +140,13 @@ def test_lease_acquire_renew_held_expired_release():
 
 def test_kill_set_and_reset():
     s = set_kill(ControlState(), "drawdown 5%", "daemon", NOW)
-    assert (
-        s.kill_switch and s.kill_reason == "drawdown 5%" and s.kill_set_by == "daemon"
-    )
+    assert s.kill_switch and s.kill_reason == "drawdown" and s.kill_set_by == "daemon"
     # second trip keeps the original cause
     assert set_kill(s, "other", "cli", NOW + timedelta(minutes=1)) == s
     r = reset_kill(s, "operator", NOW + timedelta(hours=1))
     assert not r.kill_switch
     assert r.kill_reset_by == "operator" and r.kill_reset_at == NOW + timedelta(hours=1)
-    assert r.kill_reason == "drawdown 5%"  # audit trail kept
+    assert r.kill_reason == "drawdown"  # audit trail kept (code only)
     # a reset is stamped even when the plane shows no kill: the daemon may
     # have tripped locally before mirroring it here
     again = reset_kill(r, "x", NOW + timedelta(hours=2))
@@ -472,3 +470,52 @@ def test_watchdog_control_error_and_alert(watchdog, wd_config, capsys, monkeypat
     assert rc == 1 and st["status"] == "coverage_gap"
     assert "coverage gap: no live daemon holds the lease" in sent[-1].body
     assert sent[-1].severity is notify.Severity.CRITICAL
+
+
+# ------------------------------------------------------------- public repo
+def test_reason_code_and_safe_id():
+    from src.live.control import reason_code, safe_id
+
+    assert reason_code("max_drawdown 15.20% >= 15.00% (pre-trade)") == "max_drawdown"
+    assert reason_code("prereg_stop_edge_N40") == "prereg_stop_edge_N40"
+    assert reason_code("control: manual (by x)") == "control"
+    assert reason_code("$12,345.67 equity") == "12345.67"  # never the full text
+    assert reason_code(None) == reason_code("  ") == "unspecified"
+    assert reason_code(reason_code("max_drawdown 5%")) == "max_drawdown"
+    assert len(reason_code("x" * 500)) == 64
+    assert safe_id("Jane Doe <jane@example.com>") == "Jane_Doe_jane_example.com"
+    assert safe_id("") == "unknown"
+
+
+@needs_git
+def test_git_plane_publishes_only_codes_and_generic_messages(origin, tmp_path):
+    a = git_plane(clone(origin, tmp_path / "a"))
+    a.update(
+        lambda s: set_kill(
+            s, "max_drawdown 16% (high-water 123,456.78, equity 100,000.00)", "d", NOW
+        ),
+        "kill by Jane Doe equity 100000",
+    )
+    a.update(lambda s: request_flatten(s, "Jane Doe", NOW), "flatten")
+    blob = subprocess.run(
+        ["git", "show", f"{CTRL}:control.json"],
+        cwd=str(origin),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    msgs = subprocess.run(
+        ["git", "log", "--format=%B", CTRL],
+        cwd=str(origin),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    data = json.loads(blob)
+    assert data["kill_reason"] == "max_drawdown"
+    assert data["flatten_requested_by"] == "Jane_Doe"
+    for text in (blob, msgs):
+        assert "123,456" not in text and "100,000" not in text
+        assert "100000" not in text and "Jane Doe" not in text
+    allowed = {f.name for f in __import__("dataclasses").fields(ControlState)}
+    assert set(data) - {"version"} <= allowed

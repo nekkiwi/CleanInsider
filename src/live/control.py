@@ -18,6 +18,13 @@ All mutations go through :meth:`ControlPlane.update` with a pure function
 re-applied to the fresh state whenever a concurrent writer wins the race.
 A control file that exists but cannot be parsed raises :class:`ControlError`:
 never silently fall back to defaults (that would clear a tripped kill switch).
+
+The ``live-control`` branch lives in a PUBLIC repo, so it only ever holds
+non-sensitive fields: the kill flag with a short reason CODE
+(:func:`reason_code`, e.g. ``max_drawdown``, ``prereg_stop_edge_N40``), sanitised
+actor ids, the flatten request id, the lease holder id + expiry and
+timestamps. Never equity, cash, symbols or amounts; commit messages are
+generic.
 """
 
 from __future__ import annotations
@@ -26,6 +33,7 @@ import json
 import logging
 import os
 import random
+import re
 import subprocess
 import time
 import uuid
@@ -99,6 +107,26 @@ def _dt_from_json(value: Any) -> Optional[datetime]:
 
 def _opt_str(value: Any) -> Optional[str]:
     return None if value is None else str(value)
+
+
+_UNSAFE_RE = re.compile(r"[^A-Za-z0-9_.:-]+")
+MAX_CODE_LEN = 64
+
+
+def reason_code(reason: Optional[str], default: str = "unspecified") -> str:
+    """Collapse a free-text kill reason to a short public CODE: its first token
+    (``"max_drawdown 15.2% >= 15%"`` -> ``"max_drawdown"``), restricted to
+    ``[A-Za-z0-9_.:-]``. Idempotent. Callers put the cause in that first token;
+    the detail stays in the local (encrypted) store and logs."""
+    first = (reason or "").strip().split(maxsplit=1)
+    code = _UNSAFE_RE.sub("", first[0]).strip(":") if first else ""
+    return code[:MAX_CODE_LEN] or default
+
+
+def safe_id(value: Optional[str], default: str = "unknown") -> str:
+    """Actor ids (``--by``, holder ids) reduced to a short safe token."""
+    text = _UNSAFE_RE.sub("_", (value or "").strip()).strip("_")
+    return text[:MAX_CODE_LEN] or default
 
 
 @dataclass(frozen=True)
@@ -223,9 +251,9 @@ def set_kill(state: ControlState, reason: str, by: str, now: datetime) -> Contro
     return replace(
         state,
         kill_switch=True,
-        kill_reason=reason,
+        kill_reason=reason_code(reason),
         kill_set_at=_aware(now),
-        kill_set_by=by,
+        kill_set_by=safe_id(by),
     )
 
 
@@ -237,7 +265,7 @@ def reset_kill(state: ControlState, by: str, now: datetime) -> ControlState:
     any local trip older than ``kill_reset_at``.
     """
     return replace(
-        state, kill_switch=False, kill_reset_at=_aware(now), kill_reset_by=by
+        state, kill_switch=False, kill_reset_at=_aware(now), kill_reset_by=safe_id(by)
     )
 
 
@@ -250,7 +278,7 @@ def request_flatten(
         state,
         flatten_request_id=uuid.uuid4().hex,
         flatten_requested_at=_aware(now),
-        flatten_requested_by=by,
+        flatten_requested_by=safe_id(by),
         flatten_include_sweep=include_sweep,
     )
 
@@ -440,8 +468,12 @@ class GitRefControlPlane:
             new = fn(cur)  # LeaseHeld etc. propagate untouched
             if new == cur:
                 return cur
+            # public branch: generic message (the reason may name an operator).
+            # The nonce keeps commits unique: two writers producing the same
+            # tree in the same second must not collide on one commit sha (the
+            # loser's push would then "succeed" and its update would be lost).
             stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            msg = f"control: {' '.join(reason.split()) or 'update'} {stamp}"
+            msg = f"control update {stamp} {uuid.uuid4().hex[:12]}"
             commit = self._git.commit_file(
                 self.file_name, new.to_json().encode("utf-8"), msg
             )

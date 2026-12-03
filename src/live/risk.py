@@ -144,9 +144,13 @@ class RiskManager:
         if hw > 0:
             dd = (hw - account.equity) / hw
             if dd >= self.cfg.max_drawdown_pct:
+                # amounts go to the (encrypted) log only, never to alerts/control
+                log.warning(
+                    "max drawdown breached",
+                    extra={"high_water": hw, "equity": account.equity, "dd": dd},
+                )
                 self.trip_kill_switch(
-                    f"drawdown {dd:.2%} >= {self.cfg.max_drawdown_pct:.2%} "
-                    f"(high-water {hw:,.2f}, equity {account.equity:,.2f})"
+                    f"max_drawdown {dd:.2%} >= {self.cfg.max_drawdown_pct:.2%}"
                 )
         start = float(row["start_equity"])
         if start > 0:
@@ -202,9 +206,13 @@ class RiskManager:
             dd = (hw - account.equity) / hw if hw > 0 else 0.0
             if dd >= self.cfg.max_drawdown_pct:
                 reasons.append("drawdown")
+                log.warning(
+                    "max drawdown breached (pre-trade)",
+                    extra={"high_water": hw, "equity": account.equity, "dd": dd},
+                )
                 self.trip_kill_switch(
-                    f"drawdown {dd:.2%} >= {self.cfg.max_drawdown_pct:.2%} "
-                    f"(pre-trade; high-water {hw:,.2f}, equity {account.equity:,.2f})"
+                    f"max_drawdown {dd:.2%} >= {self.cfg.max_drawdown_pct:.2%} "
+                    "(pre-trade)"
                 )
             if notional > account.equity * self.cfg.per_name_pct * 1.0001:
                 reasons.append("per_name_cap")

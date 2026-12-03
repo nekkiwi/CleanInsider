@@ -29,6 +29,7 @@ from src.live.control import (
     acquire_lease,
     mark_flatten_done,
     release_lease,
+    safe_id,
     set_kill,
 )
 from src.live.edgar_feed import FetchResult
@@ -123,7 +124,10 @@ def parse_duration(s: str) -> timedelta:
 
 def default_holder_id() -> str:
     run = os.environ.get("GITHUB_RUN_ID")
-    return f"{socket.gethostname()}-{os.getpid()}" + (f"-gha{run}" if run else "")
+    # published on the public live-control branch: keep it a plain token
+    return safe_id(
+        f"{socket.gethostname()}-{os.getpid()}" + (f"-gha{run}" if run else "")
+    )
 
 
 class LiveDaemon:
@@ -355,14 +359,15 @@ class LiveDaemon:
             self.notifier.send(
                 Alert(
                     "Kill switch reset",
-                    f"by {st.kill_reset_by}; high-water rebased to {rebase}",
+                    f"by {st.kill_reset_by}; high-water "
+                    + ("rebased to current equity" if rebase else "NOT rebased"),
                     Severity.WARNING,
                     ("kill_switch",),
                 )
             )
         if st.flatten_pending:
             self.risk.trip_kill_switch(
-                f"operator flatten (by {st.flatten_requested_by})"
+                f"operator_flatten (by {st.flatten_requested_by})"
             )
             if not self.cal.is_regular_hours(now):
                 log.warning("flatten requested; waiting for regular hours")
