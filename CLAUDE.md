@@ -51,6 +51,7 @@ Always run from the repo root so `src` resolves (tests add the root to `sys.path
 - Secrets come from env / `.env` (`ALPACA_API_KEY`, `ALPACA_SECRET_KEY`, `NTFY_TOPIC`,
   `SEC_USER_AGENT`, …). `.env` and `service_account.json` hold live credentials: never
   read, print or commit them.
+- The GitHub repo is PUBLIC. `live-state` is AES-GCM encrypted with `STATE_ENCRYPTION_KEY` (`src/live/state_crypto.py`; git backend fails closed without it), `live-control` holds reason codes only, the Actions console is coarse (`src/live/logging_setup.py`; log messages must stay static %-templates), logs ship only sealed, and ntfy alerts redact amounts (`alerts.redact_amounts`). See deploy/README_LIVE.md "Public repo".
 - SEC: descriptive User-Agent with contact e-mail, ≤ 10 req/s. Alpaca free plan: real-time
   is IEX only; SIP history only for data ≥ 15 min old (daily bars, monitoring).
 - Research data and bar caches live under `data/` (git-ignored); `.gitignore` also ignores

@@ -135,6 +135,8 @@ No channel configured → alerts are disabled (logged only). A failing channel i
 logged at ERROR and never stops the trading loop or the other channels. Secrets are
 never written to logs. ntfy: install the ntfy phone app and subscribe to your topic —
 treat the topic name like a password (anyone who knows it can read your alerts).
+`alerts.redact_amounts: true` (default) keeps dollar amounts, balances and share
+quantities out of every alert; set it to `false` only for a private channel.
 
 `.env` is git-ignored. Keep it `chmod 600` on Linux.
 
@@ -268,10 +270,60 @@ forces `PAPER_MODE=true` and never sets `LIVE_TRADING_CONFIRMED`.
 
 **Repo secrets** (Settings → Secrets and variables → Actions): `ALPACA_API_KEY`,
 `ALPACA_SECRET_KEY` (paper pair), `SEC_USER_AGENT` (`"CleanInsider you@email.com"`),
-`NTFY_TOPIC`; optional `NTFY_SERVER` (default `https://ntfy.sh`) and `NTFY_TOKEN`.
+`NTFY_TOPIC`, `STATE_ENCRYPTION_KEY`; optional `NTFY_SERVER` (default
+`https://ntfy.sh`) and `NTFY_TOKEN`. See *Public repo* below.
 **ntfy is the primary alert channel** here — the daemon sends its alerts to it, and
 the workflow posts a high-priority ntfy message if a session fails or times out.
 Without `NTFY_TOPIC` you only see failures in the Actions tab / GitHub e-mail.
+
+### Public repo: what is world-readable and how it is protected
+
+The GitHub repository is **public**. Everything a workflow writes to it (branches,
+job logs, artifacts) can be read by anyone, and an ntfy topic can be read by anyone
+who knows its name. The daemon is hardened for that:
+
+| Surface | What is published | Protection |
+|---|---|---|
+| `live-state` branch | `live.db` (positions, orders, equity history) | AES-256-GCM with `STATE_ENCRYPTION_KEY`; without the key the daemon **refuses to start** (CRITICAL alert, exit 4); a wrong key or a tampered snapshot also aborts startup — it never starts fresh |
+| `live-control` branch | kill flag + **reason code** (`max_drawdown`, `prereg_stop_edge_N40`, …), flatten request id, lease holder id + expiry, safe actor ids, timestamps | no equity, symbols or amounts; generic commit messages |
+| Actions job log | coarse lines only: `live.status` (started / heartbeat counts / stopped), WARNING+ as static templates, exception **types** | arguments, extra fields and tracebacks never reach stdout/stderr; the SEC UA and ntfy server/topic are `::add-mask::`ed (repo secrets are masked by GitHub) |
+| Actions artifact | `live-logs.tar.gz.enc` (full JSON logs) | sealed with the same key (`run_live.py seal-logs`); nothing is uploaded if sealing fails |
+| ntfy | alerts | `alerts.redact_amounts: true` (default): `$` amounts, equity/cash/P&L, quantities → `***`; percentages, returns, counts, prices and symbols stay |
+
+**Repo secrets to set** (Settings → Secrets and variables → Actions):
+
+| Secret | Value |
+|---|---|
+| `ALPACA_API_KEY` | paper key id |
+| `ALPACA_SECRET_KEY` | paper secret |
+| `NTFY_TOPIC` | long random topic name |
+| `SEC_USER_AGENT` | `"CleanInsider <contact e-mail>"` (SEC requires a real contact) |
+| `STATE_ENCRYPTION_KEY` | output of `python run_live.py gen-state-key` |
+
+Optional: `NTFY_SERVER`, `NTFY_TOKEN`.
+
+Key handling:
+- Generate once: `python run_live.py gen-state-key`. Store it as the repo secret
+  **and** in a password manager — without it the snapshot cannot be restored.
+- Inspect the state locally: `git fetch origin live-state && git show
+  origin/live-state:live.db > live.db.enc && python run_live.py decrypt --in
+  live.db.enc --out live.plain.db` (with `STATE_ENCRYPTION_KEY` in your env).
+  Logs: download the artifact, then `python run_live.py decrypt --in
+  live-logs.tar.gz.enc --out logs.tar.gz`.
+- Rotation is not automated; keep the key stable. If it leaks: disable the
+  workflow, `flatten`, decrypt and archive the snapshot locally (it holds the
+  forward-test history), delete the `live-state` branch, set the new secret and
+  re-enable (fresh state). Never push a decrypted snapshot. The watchdog
+  (`--check-state`) alerts on a missing/mismatched key before the next session
+  refuses to start.
+- Migration: an existing plaintext `live-state` snapshot is restored once and
+  replaced encrypted on the first push. GitHub keeps the old plaintext commit
+  reachable by SHA for a while; if it held real data, contact GitHub support
+  to purge it, and rotate the paper keys if in doubt.
+- `state_sync.require_encryption: false` disables the requirement — only for a
+  private remote.
+- Use a handle, not your real name, for `reset-kill-switch --by` (it is
+  published as a safe token on `live-control`).
 
 **Schedule.** Runners live at most 6 h, so the day is covered by three weekday
 sessions of ≤ 5h45m (`--max-runtime`). The workflow also passes
@@ -292,15 +344,15 @@ smoke test).
 
 **State persistence.** Each job is a fresh VM. The daemon pulls `live.db` from the
 orphan branch `live-state` before opening the store, and every
-`state_sync.push_interval_min` plus on exit commits a consistent SQLite snapshot
-there (git plumbing only — never touches your checkout) as a single parentless
+`state_sync.push_interval_min` plus on exit commits a consistent, **encrypted**
+SQLite snapshot there (git plumbing only — never touches your checkout) as a single parentless
 commit, so the branch stays one file deep. Pushes are compare-and-swap
 (`--force-with-lease=refs/heads/live-state:<sha pulled>`, empty on the very first
 push): a snapshot only replaces the exact commit this session restored. Failures
 are **not** silently ignored any more:
 - the pull returns "fresh start" only when `live-state` does not exist; a fetch
-  error, a branch without `live.db`, or a file that is not SQLite aborts the
-  session (it never starts empty and later overwrites the real state);
+  error, a branch without `live.db`, a snapshot that cannot be decrypted, or a
+  file that is not SQLite aborts the session (it never starts empty and later overwrites the real state);
 - if another writer moved the branch since the pull (overlapping session, manual
   push), the push fails with a conflict and the daemon stops rather than overwrite
   it. A push whose response was lost but that actually landed counts as success.
@@ -334,13 +386,16 @@ install, state pull); filings in the gap are caught up on start, but a signal wh
 acceptance + 10 min entry window has passed is skipped (`stale`).
 
 **Coverage watchdog.** `.github/workflows/live_watchdog.yaml` runs
-`scripts/control_watchdog.py --config config/live.yaml --alert` every 30 min on
+`scripts/control_watchdog.py --config config/live.yaml --alert --check-state` every
+30 min on
 weekdays (cron `*/30 10-23 * * 1-5` and `*/30 0-1 * * 2-6`, UTC). Inside the poll
 window (06:00–20:00 ET) on NYSE trading days it exits 1 and sends a CRITICAL ntfy
 alert ("coverage gap: no live daemon holds the lease") when the lease is missing or
 expired for more than 10 min (`--grace-min`); a lease released cleanly within the
 grace period counts as a handoff, not a gap. It also alerts if the control plane
-cannot be read. It prints one JSON status line and needs only `contents: read`.
+cannot be read, and (`--check-state`) if the `live-state` snapshot is plaintext
+or does not open with `STATE_ENCRYPTION_KEY`. It prints one JSON status line and
+needs only `contents: read`.
 On a VPS you can run the same script from cron against `state/control.json`.
 
 **Caveats.**
@@ -350,7 +405,8 @@ On a VPS you can run the same script from cron against `state/control.json`.
   on **public** repos; a private repo's free tier is 2,000 min/month — budget it.
 - Runners share IP ranges with other users, so SEC rate limiting/403s are more
   likely than from a VPS; a correct `SEC_USER_AGENT` is mandatory.
-- Logs: each session uploads `logs/live/` as an artifact (kept 14 days).
+- Logs: each session uploads `logs/live/` only as the encrypted
+  `live-logs.tar.gz.enc` artifact (kept 14 days); the job log itself is coarse.
 
 ## Healthcheck reference
 
