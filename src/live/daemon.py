@@ -10,6 +10,7 @@ the circuit breaker (which blocks NEW ENTRIES); it never kills the loop.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import socket
@@ -46,7 +47,7 @@ from src.live.notify import (
     alert_error,
 )
 from src.live.position_manager import PositionManager
-from src.live.prereg import PreregTracker, enforce_stop
+from src.live.prereg import PreregTracker, enforce_stop, prereg_spec
 from src.live.risk import RiskManager
 from src.live.signal import (
     SignalContext,
@@ -190,6 +191,7 @@ class LiveDaemon:
         self._started_at: datetime | None = None
         self._last: dict[str, datetime] = {}
         self._feed_failures = 0
+        self._poll_slot: int | None = None
         self.control: ControlPlane = control or FileControlPlane(
             store.path.parent / "control.json"
         )
@@ -509,6 +511,16 @@ class LiveDaemon:
 
     def _poll_due(self, now: datetime) -> bool:
         base = self.cfg.sec.poll_interval_s
+        offset = self.cfg.sec.poll_offset_s
+        if offset is not None and not self._feed_failures:
+            # wall-clock slots: instances with different offsets never poll
+            # EDGAR in the same second (A at :00/:15/.., B at :07/:22/..)
+            slot = math.floor((now.timestamp() - offset) / base)
+            if slot == self._poll_slot:
+                return False
+            self._poll_slot = slot
+            self._last["poll"] = now
+            return True
         backoff = (
             min(base * (2**self._feed_failures), 300.0) if self._feed_failures else base
         )
@@ -755,6 +767,7 @@ class LiveDaemon:
         ks = self.store.kill_switch()
         start_eq = self.store.day_start_equity(day)
         lines = [
+            self._variant_line(),
             f"mode: {'paper' if self.cfg.paper else 'LIVE'}",
             f"signals: {sum(s.accepted for s in sigs)} accepted / {len(sigs)} purchase events",
             f"closed today: {len(closed)}  realized P&L: {pnl:,.2f}"
@@ -780,6 +793,20 @@ class LiveDaemon:
         self.store.kv_set(key, day.isoformat())
         return True
 
+    def _variant_line(self) -> str:
+        """This instance only (no other variant's state or credentials)."""
+        s = self.cfg.strategy
+        exits = (
+            f"TP {s.take_profit:+.0%} / SL {s.stop_loss:+.0%}"
+            if s.protection_enabled
+            else "time exit only"
+        )
+        try:
+            doc = prereg_spec(self.cfg.variant).doc
+        except ValueError:
+            doc = "no pre-registration"
+        return f"variant: {self.cfg.variant} ({exits}, {s.hold_days}d; {doc})"
+
     def _prereg_lines(self) -> list[str]:
         """Pre-registered monitoring for the daily summary; a crossed stop
         boundary trips the kill switch via the control plane (once per cause).
@@ -788,7 +815,9 @@ class LiveDaemon:
         if minute_bars is None:
             return ["prereg: unavailable (no historical minute bars)"]
         try:
-            rep = PreregTracker(self.store, minute_bars).report(self.clock.now())
+            rep = PreregTracker(
+                self.store, minute_bars, prereg_spec(self.cfg.variant)
+            ).report(self.clock.now())
             enforce_stop(
                 rep,
                 store=self.store,

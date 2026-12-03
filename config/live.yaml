@@ -2,14 +2,24 @@
 # Schema + defaults: src/live/config.py (unknown keys are rejected).
 # Secrets NEVER go here: ALPACA_API_KEY / ALPACA_SECRET_KEY / NTFY_TOPIC come from env/.env.
 # Live trading needs BOTH `paper: false` AND env LIVE_TRADING_CONFIRMED=yes.
+# Variant B (TP/SL +-4% A/B test) runs side by side from config/live_b.yaml.
 
+variant: A                             # instance id: alert tag [A], prereg docs/PREREGISTRATION.md
 paper: true
+
+alpaca:
+  # NAMES of the env vars holding this instance's keys (values never in YAML)
+  api_key_env: ALPACA_API_KEY
+  secret_key_env: ALPACA_SECRET_KEY
 
 sec:
   # SEC requires "<AppName> <contact email>". Override with env SEC_USER_AGENT.
   user_agent: "CleanInsiderBot admin@example.com"
   poll_interval_s: 15
-  max_requests_per_s: 8
+  # two daemons (A + B) poll EDGAR: <= 4 req/s each keeps the sum under SEC's
+  # 10 req/s; wall-clock poll slots, B offset by 7 s (A :00/:15/.., B :07/:22/..)
+  max_requests_per_s: 4
+  poll_offset_s: 0
 
 strategy:
   # PRE-REGISTERED forward paper test (docs/PREREGISTRATION.md, frozen
@@ -60,6 +70,7 @@ execution:
   cancel_unfilled_after_min: 10
   cancel_anchor: acceptance           # cancel at EDGAR acceptance + 10 min
   exit_minutes_before_close: 10        # calendar-aware (13:00 half days)
+  client_order_id_prefix: ci2          # reconcile adopts ONLY ci2-* orders (B: ci2b)
   reconcile_interval_min: 5
   order_sync_interval_s: 15
   orphan_lookback_days: 45
@@ -91,6 +102,7 @@ storage:
 state_sync:
   backend: none                        # none (VPS/local) | git (GitHub Actions; env STATE_SYNC_BACKEND)
   git_branch: live-state
+  control_branch: live-control
   git_remote: origin
   repo_dir: .
   push_interval_min: 10

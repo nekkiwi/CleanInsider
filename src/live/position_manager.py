@@ -50,9 +50,9 @@ RETRY_BACKOFF_S = 90.0
 MISSING_RECONCILES_BEFORE_CLOSE = 2
 
 
-def _purpose_of(coid: str) -> Optional[str]:
+def _purpose_of(coid: str, prefix: str = COID_PREFIX) -> Optional[str]:
     parts = coid.split("-")
-    if len(parts) != 3 or parts[0] != COID_PREFIX or not parts[2]:
+    if len(parts) != 3 or parts[0] != prefix or not parts[2]:
         return None
     return {"e": "entry", "p": "protect", "x": "exit", "f": "flatten"}.get(parts[2][0])
 
@@ -75,6 +75,14 @@ class PositionManager:
         self.notifier = notifier
         self.risk = risk
         self.clock = clock
+        # this instance's order ids only: another variant's are never adopted
+        self.coid_prefix = cfg.execution.client_order_id_prefix
+
+    def _purpose(self, coid: str) -> Optional[str]:
+        return _purpose_of(coid, self.coid_prefix)
+
+    def _accession(self, coid: str) -> Optional[str]:
+        return accession_from_coid(coid, self.coid_prefix)
 
     # ------------------------------------------------------------------ #
     # helpers
@@ -272,11 +280,16 @@ class PositionManager:
 
     def _next_coid(self, pos: PositionRow, purpose: str) -> str:
         """First unused client id for (accession, purpose)."""
-        acc = pos.accession or accession_from_coid(pos.entry_client_order_id) or ""
+        acc = pos.accession or self._accession(pos.entry_client_order_id) or ""
         attempt = 0
-        while self.store.get_order(client_order_id(acc, purpose, attempt)) is not None:
+        while (
+            self.store.get_order(
+                client_order_id(acc, purpose, attempt, prefix=self.coid_prefix)
+            )
+            is not None
+        ):
             attempt += 1
-        return client_order_id(acc, purpose, attempt)
+        return client_order_id(acc, purpose, attempt, prefix=self.coid_prefix)
 
     def _attempt_gate(
         self, pos: PositionRow, purpose: str, now: datetime, max_per_day: int
@@ -323,7 +336,7 @@ class PositionManager:
         BROKER (not just the store, which may be a stale snapshot): our ci2-
         client ids, children of our orders, or ids the store knows as legs.
         Returns {order_id: (order, top_level_parent)}."""
-        prefix = COID_PREFIX + "-"
+        prefix = self.coid_prefix + "-"
         known = {
             x
             for o in self.store.orders_for_symbol(symbol)
@@ -410,7 +423,7 @@ class PositionManager:
             protects = [
                 parent
                 for _, parent in ours.values()
-                if _purpose_of(parent.client_order_id) == "protect"
+                if self._purpose(parent.client_order_id) == "protect"
                 or parent.order_class == "oco"
             ]
             if protects:
@@ -565,7 +578,7 @@ class PositionManager:
             return False
         ours = self._our_open_sells(pos.symbol, open_orders)
         if any(
-            _purpose_of(parent.client_order_id) in ("exit", "flatten")
+            self._purpose(parent.client_order_id) in ("exit", "flatten")
             for _, parent in ours.values()
         ) or any(
             o.symbol == pos.symbol and o.purpose in ("exit", "flatten")
@@ -723,7 +736,7 @@ class PositionManager:
             if sells:
                 last = max(sells, key=lambda o: o.filled_at)  # type: ignore[arg-type,return-value]
                 reason = {"protect": "tp_sl", "exit": "time", "flatten": "flatten"}.get(
-                    _purpose_of(last.client_order_id) or "", "external"
+                    self._purpose(last.client_order_id) or "", "external"
                 )
                 self._close(pos, reason, last.filled_avg_price, last.filled_at or now)
             else:
@@ -749,7 +762,7 @@ class PositionManager:
         working_entry_syms = {
             o.symbol
             for o in open_orders
-            if o.side == "buy" and _purpose_of(o.client_order_id) == "entry"
+            if o.side == "buy" and self._purpose(o.client_order_id) == "entry"
         } | {o.symbol for o in self.store.open_orders(purpose="entry")}
         for sym, bp in positions.items():
             if sym in self.cfg.sweep_symbols:
@@ -761,7 +774,7 @@ class PositionManager:
                 for o in history
                 if o.symbol == sym
                 and o.side == "buy"
-                and _purpose_of(o.client_order_id) == "entry"
+                and self._purpose(o.client_order_id) == "entry"
                 and o.filled_qty > 0
             ]
             if not ours:
@@ -800,7 +813,7 @@ class PositionManager:
             if self.store.get_order(entry.client_order_id) is None:
                 self.store.insert_order_intent(
                     entry.client_order_id,
-                    accession=accession_from_coid(entry.client_order_id),
+                    accession=self._accession(entry.client_order_id),
                     symbol=sym,
                     side="buy",
                     purpose="entry",
@@ -820,7 +833,7 @@ class PositionManager:
             )
             self.store.upsert_position(
                 entry.client_order_id,
-                accession=accession_from_coid(entry.client_order_id),
+                accession=self._accession(entry.client_order_id),
                 symbol=sym,
                 qty=bp.qty,
                 entry_price=price,
@@ -835,12 +848,12 @@ class PositionManager:
                 if (
                     o.symbol == sym
                     and o.side == "sell"
-                    and _purpose_of(o.client_order_id) == "protect"
+                    and self._purpose(o.client_order_id) == "protect"
                 ):
                     if self.store.get_order(o.client_order_id) is None:
                         self.store.insert_order_intent(
                             o.client_order_id,
-                            accession=accession_from_coid(o.client_order_id),
+                            accession=self._accession(o.client_order_id),
                             symbol=sym,
                             side="sell",
                             purpose="protect",
@@ -869,7 +882,10 @@ class PositionManager:
 
         # (c) our sell orders on symbols we no longer hold -> orphaned legs
         for o in open_orders:
-            if not o.client_order_id.startswith(COID_PREFIX + "-") or o.side != "sell":
+            if (
+                not o.client_order_id.startswith(self.coid_prefix + "-")
+                or o.side != "sell"
+            ):
                 continue
             bp = positions.get(o.symbol)
             if bp is None or bp.qty <= 0:
@@ -885,12 +901,12 @@ class PositionManager:
         for o in open_orders:
             if (
                 o.side == "buy"
-                and _purpose_of(o.client_order_id) == "entry"
+                and self._purpose(o.client_order_id) == "entry"
                 and self.store.get_order(o.client_order_id) is None
             ):
                 self.store.insert_order_intent(
                     o.client_order_id,
-                    accession=accession_from_coid(o.client_order_id),
+                    accession=self._accession(o.client_order_id),
                     symbol=o.symbol,
                     side="buy",
                     purpose="entry",

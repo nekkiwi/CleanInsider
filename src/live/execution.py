@@ -29,7 +29,7 @@ from src.live.broker import (
     BrokerUnavailable,
     OrderRequest,
 )
-from src.live.config import LiveConfig
+from src.live.config import COID_PREFIX_DEFAULT, LiveConfig
 from src.live.market_calendar import Clock, MarketCalendar
 from src.live.market_data import LiveSnapshot, MarketData
 from src.live.notify import Notifier, alert_error
@@ -39,18 +39,25 @@ from src.live.sweep import open_buy_notional, strategy_orders, strategy_position
 
 log = logging.getLogger(__name__)
 
-COID_PREFIX = "ci2"
+COID_PREFIX = (
+    COID_PREFIX_DEFAULT  # variant A; per instance: execution.client_order_id_prefix
+)
 ENTRY_RETRY_BASE_S = 5.0
 ENTRY_RETRY_MAX_S = 60.0
 # explicit letters: "exit" and "entry" share a first letter
 PURPOSE_LETTER = {"entry": "e", "protect": "p", "exit": "x", "flatten": "f"}
 
 
-def client_order_id(accession: str, purpose: str, attempt: int = 0) -> str:
-    """Deterministic id: ``ci2-<accession digits>-<purpose letter><attempt>``.
+def client_order_id(
+    accession: str, purpose: str, attempt: int = 0, prefix: str = COID_PREFIX
+) -> str:
+    """Deterministic id: ``<prefix>-<accession digits>-<purpose letter><attempt>``
+    (``ci2-...`` for variant A, ``ci2b-...`` for B).
 
     purpose: entry (e), protect (p), exit (x), flatten (f). <= 48 chars.
     """
+    if not prefix or "-" in prefix:
+        raise ValueError(f"bad client order id prefix {prefix!r}")
     digits = "".join(ch for ch in accession if ch.isdigit())
     if not digits:
         raise ValueError(f"bad accession {accession!r}")
@@ -58,13 +65,14 @@ def client_order_id(accession: str, purpose: str, attempt: int = 0) -> str:
         letter = PURPOSE_LETTER[purpose]
     except KeyError:
         raise ValueError(f"unknown purpose {purpose!r}") from None
-    return f"{COID_PREFIX}-{digits}-{letter}{attempt}"
+    return f"{prefix}-{digits}-{letter}{attempt}"
 
 
-def accession_from_coid(coid: str) -> Optional[str]:
-    """Inverse of client_order_id for 18-digit EDGAR accessions."""
+def accession_from_coid(coid: str, prefix: str = COID_PREFIX) -> Optional[str]:
+    """Inverse of client_order_id for 18-digit EDGAR accessions; None for ids
+    of another prefix (another variant's or a foreign order)."""
     parts = coid.split("-")
-    if len(parts) != 3 or parts[0] != COID_PREFIX or len(parts[1]) != 18:
+    if len(parts) != 3 or parts[0] != prefix or len(parts[1]) != 18:
         return None
     d = parts[1]
     return f"{d[:10]}-{d[10:12]}-{d[12:]}"
@@ -235,7 +243,9 @@ class ExecutionEngine:
         self, sig: SignalRow, view: Optional["BrokerView"] = None
     ) -> EntryOutcome:
         now = self.clock.now()
-        coid = client_order_id(sig.accession, "entry")
+        coid = client_order_id(
+            sig.accession, "entry", prefix=self.cfg.execution.client_order_id_prefix
+        )
         symbol = sig.ticker
 
         # (1)+(2) local idempotency

@@ -533,6 +533,22 @@ class RedactingNotifier:
         )
 
 
+class PrefixingNotifier:
+    """Prefixes every alert title with the instance tag (``[A]`` / ``[B]``)
+    so side-by-side variants sharing one alert channel stay distinguishable.
+    Idempotent: an already-prefixed title is left alone."""
+
+    def __init__(self, inner: "Notifier", prefix: str) -> None:
+        self.inner = inner
+        self.prefix = prefix.strip()
+
+    def send(self, alert: Alert) -> None:
+        if not self.prefix or alert.title.startswith(self.prefix + " "):
+            self.inner.send(alert)
+            return
+        self.inner.send(replace(alert, title=f"{self.prefix} {alert.title}"))
+
+
 # --------------------------------------------------------------------------- #
 # Alert formatters
 # --------------------------------------------------------------------------- #

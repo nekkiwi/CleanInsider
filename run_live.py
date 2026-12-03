@@ -6,12 +6,14 @@
   python run_live.py replay --from 2026-11-01 --to 2026-12-01 [--output out.jsonl]
   python run_live.py flatten --yes-i-really-mean-it [--include-sweep]
   python run_live.py prereg-report [--enforce] [--trades]
+  python run_live.py ab-report --a-db a.plain.db --b-db b.plain.db [--json]
   python run_live.py gen-state-key
   python run_live.py seal-logs --out live-logs.tar.gz.enc
   python run_live.py decrypt --in live.db --out live.plain.db
 
 Paper by default. Live needs ``paper: false`` in YAML AND env
 ``LIVE_TRADING_CONFIRMED=yes``. Secrets come from env / .env (never YAML).
+Variant B: ``--config config/live_b.yaml`` (own account via ALPACA_*_B keys).
 """
 
 from __future__ import annotations
@@ -33,9 +35,16 @@ from src.live.control import (
     request_flatten,
     reset_kill,
 )
+from src.live.instance import (
+    InstanceConfigError,
+    check_instance_isolation,
+    credentials,
+)
 from src.live.logging_setup import gh_add_mask, is_public_console, setup_logging
 from src.live.market_calendar import ET, MarketCalendar, SystemClock
 from src.live.notify import (
+    Alert,
+    PrefixingNotifier,
     RateLimitedNotifier,
     RedactingNotifier,
     Severity,
@@ -56,24 +65,36 @@ def _load_env() -> None:
     load_dotenv(override=False)
 
 
-def _keys() -> tuple[str, str]:
-    k, s = os.environ.get("ALPACA_API_KEY", ""), os.environ.get("ALPACA_SECRET_KEY", "")
-    if not k or not s:
-        raise SystemExit("ALPACA_API_KEY / ALPACA_SECRET_KEY must be set (env or .env)")
-    return k, s
+def _keys(cfg: LiveConfig) -> tuple[str, str]:
+    """This instance's Alpaca keys from ITS env names (``alpaca.*_env``):
+    ALPACA_API_KEY / ALPACA_SECRET_KEY for variant A, *_B for variant B."""
+    try:
+        c = credentials(cfg)
+    except InstanceConfigError as e:
+        raise SystemExit(str(e)) from None
+    return c.api_key, c.secret_key
+
+
+def account_id_for(api_key: str, secret_key: str, paper: bool = True) -> str:
+    """Read-only account id lookup (module-level so tests can replace it)."""
+    from src.live.instance import alpaca_account_id
+
+    return alpaca_account_id(api_key, secret_key, paper=paper)
 
 
 def _notifier(cfg: LiveConfig):
     """Rate-limited env notifier; amounts redacted unless
-    ``alerts.redact_amounts`` is false (ntfy topics are public-by-name)."""
+    ``alerts.redact_amounts`` is false (ntfy topics are public-by-name); every
+    title carries the instance tag (``[A]`` / ``[B]``)."""
     n = RateLimitedNotifier(notifier_from_env())
-    return RedactingNotifier(n) if cfg.alerts.redact_amounts else n
+    n = RedactingNotifier(n) if cfg.alerts.redact_amounts else n
+    return PrefixingNotifier(n, cfg.alert_prefix)
 
 
 def _broker(cfg: LiveConfig):
     from src.live.broker import AlpacaBroker
 
-    k, s = _keys()
+    k, s = _keys(cfg)
     return AlpacaBroker(k, s, paper=cfg.paper)
 
 
@@ -90,6 +111,27 @@ def cmd_run(cfg: LiveConfig, args: argparse.Namespace) -> int:
     assert_trading_mode_allowed(cfg)
     max_rt = parse_duration(args.max_runtime) if args.max_runtime else None
     notifier = _notifier(cfg)
+    # variant B: own keys present and a DIFFERENT account than variant A
+    # (no-op for A). Before the lease: a refused instance touches nothing.
+    try:
+        isolation = check_instance_isolation(
+            cfg, lambda k, s: account_id_for(k, s, paper=cfg.paper)
+        )
+    except InstanceConfigError as e:
+        log.critical(
+            "instance check failed; refusing to start", extra={"error": str(e)}
+        )
+        notifier.send(
+            Alert(
+                f"Variant {cfg.variant} NOT started",
+                f"{e}. Fix the Alpaca secrets for this variant; nothing was traded.",
+                Severity.CRITICAL,
+                ("startup", "config"),
+            )
+        )
+        return 5
+    if isolation is not None:
+        log.info("instance check", extra={"variant": cfg.variant, "result": isolation})
     clock = SystemClock()
     control = make_control_plane(cfg.state_sync, cfg.storage.db_path)
     holder = default_holder_id()
@@ -122,7 +164,7 @@ def cmd_run(cfg: LiveConfig, args: argparse.Namespace) -> int:
         _release(control, holder)
         return 4
     store = Store(cfg.storage.db_path)
-    k, s = _keys()
+    k, s = _keys(cfg)
     client = EdgarClient(cfg.sec.user_agent, max_per_second=cfg.sec.max_requests_per_s)
     poller = EdgarPoller(client, is_known=store.has_filing, feed_url=cfg.sec.feed_url)
     daemon = LiveDaemon(
@@ -244,7 +286,7 @@ def cmd_replay(cfg: LiveConfig, args: argparse.Namespace) -> int:
         days=1
     )
     events = store.events_between(start, end)
-    k, s = _keys()
+    k, s = _keys(cfg)
     md = AlpacaMarketData(k, s)
     decisions = replay_events(
         events,
@@ -322,12 +364,14 @@ def cmd_prereg_report(cfg: LiveConfig, args: argparse.Namespace) -> int:
     switch through the control plane if a stop boundary is crossed (the
     running daemon also does this with every daily report)."""
     from src.live.market_data import AlpacaMarketData
-    from src.live.prereg import PreregTracker, enforce_stop
+    from src.live.prereg import PreregTracker, enforce_stop, prereg_spec
 
     store = Store(cfg.storage.db_path)
-    k, s = _keys()
+    k, s = _keys(cfg)
     now = datetime.now(timezone.utc)
-    rep = PreregTracker(store, AlpacaMarketData(k, s).minute_bars).report(now)
+    rep = PreregTracker(
+        store, AlpacaMarketData(k, s).minute_bars, prereg_spec(cfg.variant)
+    ).report(now)
     out = rep.to_dict()
     if not args.trades:
         out.pop("trades", None)
@@ -344,6 +388,32 @@ def cmd_prereg_report(cfg: LiveConfig, args: argparse.Namespace) -> int:
     print(json.dumps(out, indent=2, default=str))
     store.close()
     return 1 if rep.stop_reason else 0
+
+
+def cmd_ab_report(cfg: LiveConfig, args: argparse.Namespace) -> int:
+    """Pre-registered A-vs-B paired comparison (docs/PREREGISTRATION_B.md) from
+    two DECRYPTED local stores (``decrypt`` each variant's live-state snapshot
+    with its own key first). Offline: uses the per-trade records the daemons
+    cache with their daily reports; no broker or market-data access."""
+    from src.live.ab_compare import ab_report
+
+    for p in (args.a_db, args.b_db):
+        if not Path(p).is_file():
+            print(f"ab-report: no such store {p}", file=sys.stderr)
+            return 2
+    sa, sb = Store(args.a_db), Store(args.b_db)
+    try:
+        rep = ab_report(sa, sb)
+    finally:
+        sa.close()
+        sb.close()
+    out = rep.to_dict()
+    out["summary"] = rep.lines()
+    if args.json:
+        print(json.dumps(out, indent=2, default=str))
+    else:
+        print("\n".join(rep.lines()))
+    return 0
 
 
 def cmd_gen_state_key(cfg: LiveConfig, args: argparse.Namespace) -> int:
@@ -442,6 +512,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="trip the kill switch (control plane) if a stop boundary is crossed",
     )
     pr.add_argument("--trades", action="store_true", help="include per-trade rows")
+    ab = sub.add_parser(
+        "ab-report", help="pre-registered A-vs-B paired comparison (two local stores)"
+    )
+    ab.add_argument("--a-db", required=True, help="decrypted variant A live.db")
+    ab.add_argument("--b-db", required=True, help="decrypted variant B live.db")
+    ab.add_argument("--json", action="store_true", help="full JSON output")
     gk = sub.add_parser(
         "gen-state-key", help="print a new STATE_ENCRYPTION_KEY (AES-256-GCM)"
     )
@@ -454,7 +530,7 @@ def build_parser() -> argparse.ArgumentParser:
     dc.add_argument("--in", dest="src", required=True)
     dc.add_argument("--out", dest="dst", required=True)
     # allow --config after the subcommand too
-    for sp in (r, st, k, rp, f, pr, gk, sl, dc):
+    for sp in (r, st, k, rp, f, pr, ab, gk, sl, dc):
         sp.add_argument("--config", default=argparse.SUPPRESS)
     return p
 
@@ -482,6 +558,7 @@ def main(argv: list[str] | None = None) -> int:
         "replay": cmd_replay,
         "flatten": cmd_flatten,
         "prereg-report": cmd_prereg_report,
+        "ab-report": cmd_ab_report,
         "gen-state-key": cmd_gen_state_key,
         "seal-logs": cmd_seal_logs,
         "decrypt": cmd_decrypt,

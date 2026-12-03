@@ -20,6 +20,10 @@ from src.live.edgar_feed import DEFAULT_FEED_URL
 
 DEFAULT_CONFIG_PATH = Path("config/live.yaml")
 LIVE_CONFIRM_ENV = "LIVE_TRADING_CONFIRMED"
+# Variant A (the original pre-registered test) keeps every legacy default:
+# order-id prefix, state/control branches, DB path and Alpaca env names.
+DEFAULT_VARIANT = "A"
+COID_PREFIX_DEFAULT = "ci2"
 
 
 class LiveTradingNotConfirmed(RuntimeError):
@@ -35,6 +39,10 @@ class SecConfig(_Strict):
     feed_url: str = DEFAULT_FEED_URL
     poll_interval_s: float = Field(15.0, ge=5.0)
     max_requests_per_s: float = Field(8.0, gt=0, le=10.0)
+    # None: poll every poll_interval_s counted from the previous poll. A number:
+    # poll on wall-clock slots (epoch - offset) // poll_interval_s, so two
+    # instances with different offsets never hit EDGAR in the same second.
+    poll_offset_s: Optional[float] = Field(None, ge=0)
 
     @field_validator("user_agent")
     @classmethod
@@ -42,6 +50,15 @@ class SecConfig(_Strict):
         if "@" not in v or len(v.split()) < 2:
             raise ValueError("sec.user_agent must be '<AppName> <contact email>'")
         return v
+
+    @model_validator(mode="after")
+    def _offset_inside_interval(self) -> "SecConfig":
+        if (
+            self.poll_offset_s is not None
+            and self.poll_offset_s >= self.poll_interval_s
+        ):
+            raise ValueError("sec.poll_offset_s must be < sec.poll_interval_s")
+        return self
 
 
 class UniverseConfig(_Strict):
@@ -139,6 +156,10 @@ class ExecutionConfig(_Strict):
     reconcile_interval_min: float = Field(5.0, gt=0)
     order_sync_interval_s: float = Field(15.0, gt=0)
     orphan_lookback_days: int = Field(45, ge=1)
+    # Every order id is "<prefix>-<accession digits>-<purpose><attempt>";
+    # reconcile adopts / cancels ONLY ids with this exact prefix, so instances
+    # with different prefixes never touch each other's orders or positions.
+    client_order_id_prefix: str = Field(COID_PREFIX_DEFAULT, pattern=r"^[a-z0-9]{2,8}$")
 
     @model_validator(mode="after")
     def _buffer_cap(self) -> "ExecutionConfig":
@@ -220,8 +241,46 @@ class AlertsConfig(_Strict):
     redact_amounts: bool = True
 
 
+_ENV_NAME = r"^[A-Z][A-Z0-9_]{0,63}$"
+
+
+class AlpacaConfig(_Strict):
+    """NAMES of the env vars holding this instance's Alpaca keys (the keys
+    themselves never live in YAML)."""
+
+    api_key_env: str = Field("ALPACA_API_KEY", pattern=_ENV_NAME)
+    secret_key_env: str = Field("ALPACA_SECRET_KEY", pattern=_ENV_NAME)
+    # Credentials of ANOTHER instance this one must not share an account with
+    # (variant B -> variant A's env names). When both are set in the env, B
+    # refuses to start if its account id equals the peer's. None = no check.
+    peer_api_key_env: Optional[str] = Field(None, pattern=_ENV_NAME)
+    peer_secret_key_env: Optional[str] = Field(None, pattern=_ENV_NAME)
+
+    @model_validator(mode="after")
+    def _peer_pair(self) -> "AlpacaConfig":
+        if (self.peer_api_key_env is None) != (self.peer_secret_key_env is None):
+            raise ValueError(
+                "alpaca.peer_api_key_env / peer_secret_key_env: both or neither"
+            )
+        own = {self.api_key_env, self.secret_key_env}
+        if len(own) != 2:
+            raise ValueError("alpaca.api_key_env and secret_key_env must differ")
+        if own & {self.peer_api_key_env, self.peer_secret_key_env}:
+            raise ValueError("alpaca peer env names must differ from this instance's")
+        return self
+
+    @property
+    def peer_check_enabled(self) -> bool:
+        return self.peer_api_key_env is not None
+
+
 class LiveConfig(_Strict):
+    # Instance id of a strategy variant running side by side with others (own
+    # account, branches, DB, order-id prefix, pre-registration). "A" = the
+    # original test with every legacy default.
+    variant: Literal["A", "B"] = DEFAULT_VARIANT
     paper: bool = True
+    alpaca: AlpacaConfig = AlpacaConfig()
     sec: SecConfig = SecConfig()
     strategy: StrategyConfig = StrategyConfig()
     risk: RiskConfig = RiskConfig()
@@ -245,6 +304,60 @@ class LiveConfig(_Strict):
                 f"({self.cash_sweep.cash_buffer_pct} < {self.risk.per_name_pct})"
             )
         return self
+
+    @model_validator(mode="after")
+    def _non_default_variant_is_isolated(self) -> "LiveConfig":
+        # A second variant must never reuse variant A's resources: same order
+        # ids would let reconcile cross-adopt, same branches / DB would make
+        # the two daemons overwrite each other's state and lease.
+        if self.variant == DEFAULT_VARIANT:
+            return self
+        ss, st, ex = StateSyncConfig(), StorageConfig(), ExecutionConfig()
+        clashes = [
+            name
+            for name, mine, a in (
+                (
+                    "execution.client_order_id_prefix",
+                    self.execution.client_order_id_prefix,
+                    ex.client_order_id_prefix,
+                ),
+                ("state_sync.git_branch", self.state_sync.git_branch, ss.git_branch),
+                (
+                    "state_sync.control_branch",
+                    self.state_sync.control_branch,
+                    ss.control_branch,
+                ),
+                # the file control plane (control.json) lives next to the DB
+                (
+                    "storage.db_path directory",
+                    self.storage.db_path.parent,
+                    st.db_path.parent,
+                ),
+                ("storage.log_dir", self.storage.log_dir, st.log_dir),
+                (
+                    "alpaca.api_key_env",
+                    self.alpaca.api_key_env,
+                    AlpacaConfig().api_key_env,
+                ),
+            )
+            if mine == a
+        ]
+        if clashes:
+            raise ValueError(
+                f"variant {self.variant} must not reuse variant A defaults: "
+                + ", ".join(clashes)
+            )
+        if not self.alpaca.peer_check_enabled:
+            raise ValueError(
+                f"variant {self.variant} needs alpaca.peer_api_key_env / "
+                "peer_secret_key_env (variant A's env names) for the account check"
+            )
+        return self
+
+    @property
+    def alert_prefix(self) -> str:
+        """Title prefix of every alert this instance sends, e.g. ``[B]``."""
+        return f"[{self.variant}]"
 
     @property
     def sweep_symbols(self) -> frozenset[str]:

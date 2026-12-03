@@ -20,6 +20,7 @@ control plane could not be read, or (``--check-state``) the snapshot is
 plaintext / cannot be opened.
 
     python scripts/control_watchdog.py --config config/live.yaml --alert
+    python scripts/control_watchdog.py --config config/live_b.yaml --alert  # variant B
 """
 
 from __future__ import annotations
@@ -56,6 +57,7 @@ def check_coverage(
     status: dict[str, Any] = {
         "ok": True,
         "status": "unknown",
+        "variant": None,
         "now": _iso(now),
         "grace_s": grace.total_seconds(),
         "in_window": False,
@@ -67,6 +69,7 @@ def check_coverage(
         "detail": None,
     }
     cfg = load_config(config_path)
+    status["variant"] = cfg.variant
     now_et = to_et(now)
     cal = calendar or MarketCalendar()
     in_window = (
@@ -157,6 +160,9 @@ def _send_alert(status: dict[str, Any]) -> None:
         else:
             title = "Control plane unreadable"
             body = f"watchdog cannot read the control plane: {status['detail']}"
+        if status.get("variant"):
+            # side-by-side variants share one alert channel: [A] / [B]
+            title = f"[{status['variant']}] {title}"
         notifier_from_env().send(
             Alert(
                 title=title,
