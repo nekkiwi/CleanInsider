@@ -18,9 +18,9 @@ Subcommands (all take `--config config/live.yaml`):
 |---|---|
 | `run` | Start the daemon (foreground; handles SIGTERM / Ctrl+C gracefully) |
 | `status` | Print positions, kill-switch state, last heartbeat |
-| `reset-kill-switch` | Clear a tripped kill switch (after you understand why it tripped) |
+| `reset-kill-switch --by <name>` | Clear a tripped kill switch via the control plane; the daemon applies it within ~1 min and rebases the drawdown high-water mark to current equity |
 | `replay --from YYYY-MM-DD --to YYYY-MM-DD` | Dry-run the pipeline over past filings (no orders) |
-| `flatten --yes-i-really-mean-it` | Close every open position (emergency exit) |
+| `flatten --yes-i-really-mean-it` | Request an emergency exit via the control plane: the running daemon trips the kill switch, cancels protection and market-sells every bot position in regular hours, and acknowledges only once every position has a working exit |
 
 ## Paper first — the two-key live gate
 
@@ -105,7 +105,7 @@ Day-to-day:
 docker compose logs -f --tail 200 cleaninsider-live         # container stdout
 tail -f logs/live/*                                        # structured logs
 docker compose exec cleaninsider-live python run_live.py status --config config/live.yaml
-docker compose exec cleaninsider-live python run_live.py reset-kill-switch --config config/live.yaml
+docker compose exec cleaninsider-live python run_live.py reset-kill-switch --by "<your name>" --config config/live.yaml
 docker compose exec cleaninsider-live python run_live.py flatten --yes-i-really-mean-it --config config/live.yaml
 docker inspect --format '{{.State.Health.Status}}' cleaninsider-live
 docker compose stop                                         # graceful (SIGTERM, 60 s grace)
@@ -217,17 +217,55 @@ smoke test).
 **State persistence.** Each job is a fresh VM. The daemon pulls `live.db` from the
 orphan branch `live-state` before opening the store, and every
 `state_sync.push_interval_min` plus on exit commits a consistent SQLite snapshot
-there (git plumbing only — never touches your checkout) and **force-pushes** a
-single parentless commit, so the branch stays one file deep. Losing it is not fatal:
-on start the daemon reconciles positions/orders with Alpaca. Don't merge or edit
-`live-state`. Side benefit: those commits keep the repo "active", so GitHub doesn't
-auto-disable the scheduled workflow after 60 days without repository activity.
+there (git plumbing only — never touches your checkout) as a single parentless
+commit, so the branch stays one file deep. Pushes are compare-and-swap
+(`--force-with-lease=refs/heads/live-state:<sha pulled>`, empty on the very first
+push): a snapshot only replaces the exact commit this session restored. Failures
+are **not** silently ignored any more:
+- the pull returns "fresh start" only when `live-state` does not exist; a fetch
+  error, a branch without `live.db`, or a file that is not SQLite aborts the
+  session (it never starts empty and later overwrites the real state);
+- if another writer moved the branch since the pull (overlapping session, manual
+  push), the push fails with a conflict and the daemon stops rather than overwrite
+  it. A push whose response was lost but that actually landed counts as success.
+Don't merge or edit `live-state`. Side benefit: those commits keep the repo
+"active", so GitHub doesn't auto-disable the scheduled workflow after 60 days
+without repository activity.
 
-**Handoff.** `concurrency: live-daemon` (no cancel) makes a new session queue until
-the previous one exits and pushes its state; the store lease (`lease_ttl_s`,
-`lease_wait_s`) guards against any overlap that slips through. Expect a ~1–2 min gap
-per handoff (runner boot, pip install, state pull); filings in the gap are caught up
-on start, but signals older than `max_entry_delay_minutes` are skipped.
+**Control plane (`live-control`).** The kill switch, flatten requests and the
+instance lease are deliberately **not** in `live.db` (a per-session copy): they live
+in `control.json` on the orphan branch `live-control` (VPS/Docker/local:
+`state/control.json` next to the DB, shared by CLI and daemon). Every change is a
+compare-and-swap push that is retried on a lost race, so concurrent writers never
+clobber each other. `python run_live.py reset-kill-switch` and `python run_live.py
+flatten` write the control plane, so they work from any machine with push access
+(with `STATE_SYNC_BACKEND=git` set, run from a clone of the repo); the running
+daemon polls it every `state_sync.control_poll_s` (60 s) and applies them within
+about a minute. Inspect it with `git fetch origin live-control && git show
+origin/live-control:control.json`. Don't hand-edit unless the daemon is stopped.
+
+**Lease and handoff.** The session holds a lease (`holder`, `expires_at`) in the
+control plane, renewed while it runs and valid `lease_ttl_s` (180 s); a second
+daemon waits up to `lease_wait_s` for it to be released or to expire and otherwise
+refuses to start. That lease — not the workflow concurrency group — is the real
+cross-host mutual exclusion. Scheduled sessions share `concurrency: live-daemon`
+(no cancel), so the next one queues until the previous exits and pushes its
+state. A manual `workflow_dispatch` runs in its own group `live-daemon-manual`
+because GitHub keeps only one *pending* run per group and a manual run would
+otherwise replace a queued scheduled session; if it overlaps a live session, the
+lease makes it wait/refuse. Expect a ~1–2 min gap per handoff (runner boot, pip
+install, state pull); filings in the gap are caught up on start, but signals older
+than `max_entry_delay_minutes` are skipped.
+
+**Coverage watchdog.** `.github/workflows/live_watchdog.yaml` runs
+`scripts/control_watchdog.py --config config/live.yaml --alert` every 30 min on
+weekdays (cron `*/30 10-23 * * 1-5` and `*/30 0-1 * * 2-6`, UTC). Inside the poll
+window (06:00–20:00 ET) on NYSE trading days it exits 1 and sends a CRITICAL ntfy
+alert ("coverage gap: no live daemon holds the lease") when the lease is missing or
+expired for more than 10 min (`--grace-min`); a lease released cleanly within the
+grace period counts as a handoff, not a gap. It also alerts if the control plane
+cannot be read. It prints one JSON status line and needs only `contents: read`.
+On a VPS you can run the same script from cron against `state/control.json`.
 
 **Caveats.**
 - Scheduled runs can start several minutes late (sometimes more at busy times); the
@@ -259,7 +297,10 @@ differs from the config's state path, or the bind mount is wrong.
 
 **Kill switch tripped.** You get a CRITICAL alert with the reason. New entries stop.
 Read `status` and the logs, check the Alpaca dashboard matches the DB, fix the cause,
-then `reset-kill-switch`. Don't reset blindly — it tripped to protect capital.
+then `reset-kill-switch --by <name>`. Don't reset blindly — it tripped to protect capital.
+The reset rebases the drawdown high-water mark to current equity (otherwise a
+drawdown trip would re-fire immediately); the full drawdown limit applies again
+from that new base.
 
 **Circuit breaker open.** Repeated failures against an external service (SEC, Alpaca)
 pause calls to it for a cooldown. Usually SEC throttling (check `sec.user_agent`, stay

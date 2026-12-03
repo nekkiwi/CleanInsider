@@ -2,8 +2,10 @@ name: Live daemon (paper)
 
 # Runs the v2 event-driven daemon (run_live.py) on GitHub-hosted runners in
 # back-to-back sessions. State (SQLite) survives between sessions via the
-# orphan branch `live-state` (pulled on start, force-pushed periodically and on
-# exit by src/live/state_sync.py). PAPER ONLY: PAPER_MODE is forced to "true"
+# orphan branch `live-state` (pulled on start, pushed with --force-with-lease
+# periodically and on exit by src/live/state_sync.py); kill switch, flatten
+# requests and the instance lease live on the orphan branch `live-control`
+# (src/live/control.py). PAPER ONLY: PAPER_MODE is forced to "true"
 # and LIVE_TRADING_CONFIRMED is deliberately never set here.
 #
 # Coverage target: 05:45-20:15 America/New_York on weekdays (daemon polls
@@ -32,11 +34,17 @@ on:
         default: '5h45m'
         type: string
 
-# One session at a time. A newly triggered session waits (does not cancel the
-# running one) until the previous session exits and pushes its state; the
-# daemon's store lease is a second guard against overlap.
+# Scheduled sessions share the `live-daemon` group: a new session waits (never
+# cancels the running one) until the previous session exits and pushes state.
+# GitHub keeps only ONE pending run per group, so a manual dispatch gets its own
+# group (`live-daemon-manual`) -- otherwise it would replace a queued scheduled
+# session. The real mutual exclusion is the control-plane lease on the
+# `live-control` branch (src/live/control.py): a manual run started while a
+# scheduled session holds the lease waits up to state_sync.lease_wait_s and then
+# refuses to start; state pushes use --force-with-lease, so an overlapping
+# writer aborts instead of overwriting state.
 concurrency:
-  group: live-daemon
+  group: ${{ github.event_name == 'workflow_dispatch' && 'live-daemon-manual' || 'live-daemon' }}
   cancel-in-progress: false
 
 permissions:
