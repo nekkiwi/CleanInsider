@@ -46,4 +46,14 @@ jobs:
         # PAPER_MODE kept true as a belt-and-suspenders guard.
         env:
           PAPER_MODE: 'true'
-        run: pytest tests/ -q -m "not slow and not integration"
+        run: |
+          set -o pipefail
+          pytest tests/ -q -m "not slow and not integration" -rfE 2>&1 | tee pytest.log
+
+      - name: Annotate test failures
+        # one ::error annotation per failing test (readable via the public API)
+        if: failure()
+        run: |
+          grep -E '^(FAILED|ERROR) ' pytest.log | head -20 | while IFS= read -r line; do
+            echo "::error title=pytest::${line:0:900}"
+          done
