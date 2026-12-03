@@ -5,6 +5,7 @@
   python run_live.py reset-kill-switch --by "<your name>"
   python run_live.py replay --from 2026-11-01 --to 2026-12-01 [--output out.jsonl]
   python run_live.py flatten --yes-i-really-mean-it
+  python run_live.py prereg-report [--enforce] [--trades]
 
 Paper by default. Live needs ``paper: false`` in YAML AND env
 ``LIVE_TRADING_CONFIRMED=yes``. Secrets come from env / .env (never YAML).
@@ -300,6 +301,36 @@ def cmd_flatten(cfg: LiveConfig, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_prereg_report(cfg: LiveConfig, args: argparse.Namespace) -> int:
+    """Pre-registered forward-test monitoring (docs/PREREGISTRATION.md) from the
+    local store + historical SIP minute bars. ``--enforce`` trips the kill
+    switch through the control plane if a stop boundary is crossed (the
+    running daemon also does this with every daily report)."""
+    from src.live.market_data import AlpacaMarketData
+    from src.live.prereg import PreregTracker, enforce_stop
+
+    store = Store(cfg.storage.db_path)
+    k, s = _keys()
+    now = datetime.now(timezone.utc)
+    rep = PreregTracker(store, AlpacaMarketData(k, s).minute_bars).report(now)
+    out = rep.to_dict()
+    if not args.trades:
+        out.pop("trades", None)
+    out["summary"] = rep.lines()
+    if args.enforce and rep.stop_reason:
+        out["enforced"] = enforce_stop(
+            rep,
+            store=store,
+            control=make_control_plane(cfg.state_sync, cfg.storage.db_path),
+            notifier=RateLimitedNotifier(notifier_from_env()),
+            now=now,
+            by="cli-prereg",
+        )
+    print(json.dumps(out, indent=2, default=str))
+    store.close()
+    return 1 if rep.stop_reason else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="run_live.py",
@@ -328,8 +359,17 @@ def build_parser() -> argparse.ArgumentParser:
         "flatten", help="market-sell all bot positions + trip kill switch"
     )
     f.add_argument("--yes-i-really-mean-it", action="store_true")
+    pr = sub.add_parser(
+        "prereg-report", help="pre-registered forward-test stats and stop status"
+    )
+    pr.add_argument(
+        "--enforce",
+        action="store_true",
+        help="trip the kill switch (control plane) if a stop boundary is crossed",
+    )
+    pr.add_argument("--trades", action="store_true", help="include per-trade rows")
     # allow --config after the subcommand too
-    for sp in (r, st, k, rp, f):
+    for sp in (r, st, k, rp, f, pr):
         sp.add_argument("--config", default=argparse.SUPPRESS)
     return p
 
@@ -345,6 +385,7 @@ def main(argv: list[str] | None = None) -> int:
         "reset-kill-switch": cmd_reset_kill_switch,
         "replay": cmd_replay,
         "flatten": cmd_flatten,
+        "prereg-report": cmd_prereg_report,
     }
     return handlers[args.cmd](cfg, args)
 

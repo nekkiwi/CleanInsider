@@ -16,7 +16,7 @@ from src.live.broker import (
 )
 from src.live.edgar_feed import FetchResult
 from src.live.market_calendar import ET
-from src.live.market_data import DailyBar, LiveSnapshot, Quote
+from src.live.market_data import DailyBar, IntradayBar, LiveSnapshot, Quote
 from src.live.notify import Alert
 
 
@@ -55,6 +55,8 @@ class FakeMarketData:
         self.bars: dict[str, list[DailyBar]] = {}
         self.snaps: dict[str, LiveSnapshot] = {}
         self.bar_calls = 0
+        self.minute: dict[str, list[IntradayBar]] = {}
+        self.minute_calls = 0
 
     def liquid(self, symbol: str, price: float = 50.0, volume: float = 1e6) -> None:
         start = date(2026, 1, 1)
@@ -74,6 +76,12 @@ class FakeMarketData:
     def daily_bars(self, symbol: str, before: date, lookback: int) -> list[DailyBar]:
         self.bar_calls += 1
         return [b for b in self.bars.get(symbol, []) if b.day < before][-lookback:]
+
+    def minute_bars(
+        self, symbol: str, start: datetime, end: datetime
+    ) -> list[IntradayBar]:
+        self.minute_calls += 1
+        return [b for b in self.minute.get(symbol, []) if start <= b.ts < end]
 
     def live_snapshot(self, symbol: str) -> LiveSnapshot:
         snap = self.snaps.get(symbol, LiveSnapshot(None, None, None))

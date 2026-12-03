@@ -37,6 +37,7 @@ from src.live.market_calendar import ET, Clock, MarketCalendar, to_et
 from src.live.market_data import MarketData
 from src.live.notify import Alert, Notifier, Severity, alert_daily_summary, alert_error
 from src.live.position_manager import PositionManager
+from src.live.prereg import PreregTracker, enforce_stop
 from src.live.risk import RiskManager
 from src.live.signal import (
     SignalContext,
@@ -716,10 +717,34 @@ class LiveDaemon:
             )
         except BrokerError as e:
             lines.append(f"equity: unavailable ({e})")
+        lines += self._prereg_lines()
         self.notifier.send(alert_daily_summary(lines, day.isoformat()))
         log.info("daily report", extra={"lines": lines})
         self.store.kv_set(key, day.isoformat())
         return True
+
+    def _prereg_lines(self) -> list[str]:
+        """Pre-registered monitoring for the daily summary; a crossed stop
+        boundary trips the kill switch via the control plane (once per cause).
+        Never lets a data problem suppress the daily summary."""
+        minute_bars = getattr(self.md, "minute_bars", None)
+        if minute_bars is None:
+            return ["prereg: unavailable (no historical minute bars)"]
+        try:
+            rep = PreregTracker(self.store, minute_bars).report(self.clock.now())
+            enforce_stop(
+                rep,
+                store=self.store,
+                control=self.control,
+                notifier=self.notifier,
+                now=self.clock.now(),
+                by=self.holder,
+                trip_local=self.risk.trip_kill_switch,
+            )
+            return rep.lines()
+        except Exception as e:  # noqa: BLE001 - report must still go out
+            log.exception("prereg report failed")
+            return [f"prereg: error {type(e).__name__}"]
 
 
 def _ctx_detail(ctx: SignalContext, ev: EventRow) -> dict:
