@@ -16,6 +16,7 @@ from src.live.state_sync import (  # noqa: E402
     BOT_EMAIL,
     GitBranchStateSync,
     NoopStateSync,
+    StateSyncConflict,
     StateSyncError,
     make_state_sync,
 )
@@ -85,6 +86,14 @@ def make_sync(repo: Path, db: Path, **kw) -> GitBranchStateSync:
     return GitBranchStateSync(repo_dir=repo, db_path=db, branch=BRANCH, **kw)
 
 
+def pulled_sync(repo: Path, db: Path, **kw) -> GitBranchStateSync:
+    """A sync that has pulled (push requires it). Use before creating the store:
+    if the branch exists the pull replaces db."""
+    sync = make_sync(repo, db, **kw)
+    sync.pull()
+    return sync
+
+
 def write_store(db: Path, key: str, value: str) -> Store:
     s = Store(db)
     s.kv_set(key, value)
@@ -95,9 +104,11 @@ def write_store(db: Path, key: str, value: str) -> Store:
 def test_roundtrip_to_fresh_clone(origin, tmp_path):
     runner1 = clone(origin, tmp_path / "runner1")
     db1 = tmp_path / "state1" / "live.db"
+    sync1 = make_sync(runner1, db1)
+    assert sync1.pull() is False  # branch absent -> empty lease
     store = write_store(db1, "last_seen", "0001-26-000123")
     try:
-        make_sync(runner1, db1).push(store, "periodic")
+        sync1.push(store, "periodic")
     finally:
         store.close()
 
@@ -124,9 +135,10 @@ def test_push_leaves_worktree_and_index_untouched(origin, tmp_path):
     repo = clone(origin, tmp_path / "repo")
     head_before = git(repo, "rev-parse", "HEAD")
     db = tmp_path / "state" / "live.db"  # outside the repo
+    sync = pulled_sync(repo, db)
     store = write_store(db, "k", "v")
     try:
-        make_sync(repo, db).push(store, "exit")
+        sync.push(store, "exit")
     finally:
         store.close()
     assert git(repo, "status", "--porcelain") == ""
@@ -178,18 +190,29 @@ def test_corrupt_blob_raises_and_keeps_local_file(origin, tmp_path):
     assert not db.exists()
 
 
-def test_branch_without_file_returns_false(origin, tmp_path):
+def test_branch_without_file_raises(origin, tmp_path):
     repo = clone(origin, tmp_path / "repo")
     _push_raw_blob(repo, b"x", name="other.txt")
-    assert make_sync(repo, tmp_path / "live.db").pull() is False
+    sync = make_sync(repo, tmp_path / "live.db")
+    with pytest.raises(StateSyncError, match="cannot read 'live.db'"):
+        sync.pull()
+    # a failed pull never authorises a push over the remote state
+    store = write_store(tmp_path / "other" / "live.db", "k", "v")
+    try:
+        with pytest.raises(StateSyncError, match="push before pull"):
+            sync.push(store, "exit")
+    finally:
+        store.close()
+    assert git(origin, "ls-tree", "--name-only", BRANCH) == "other.txt"
 
 
 def test_pull_replaces_existing_db_and_backs_it_up(origin, tmp_path):
     repo = clone(origin, tmp_path / "repo")
     remote_db = tmp_path / "remote" / "live.db"
+    sync = pulled_sync(repo, remote_db)
     store = write_store(remote_db, "who", "remote")
     try:
-        make_sync(repo, remote_db).push(store, "periodic")
+        sync.push(store, "periodic")
     finally:
         store.close()
 
@@ -210,12 +233,12 @@ def test_pull_replaces_existing_db_and_backs_it_up(origin, tmp_path):
         s.close()
 
 
-def test_default_push_force_overwrites_single_commit(origin, tmp_path):
+def test_default_push_replaces_single_commit(origin, tmp_path):
     repo = clone(origin, tmp_path / "repo")
     db = tmp_path / "state" / "live.db"
+    sync = pulled_sync(repo, db)
     store = write_store(db, "n", "1")
     try:
-        sync = make_sync(repo, db)
         sync.push(store, "periodic")
         store.kv_set("n", "2")
         sync.push(store, "exit")
@@ -228,9 +251,9 @@ def test_default_push_force_overwrites_single_commit(origin, tmp_path):
 def test_keep_history_chains_commits(origin, tmp_path):
     repo = clone(origin, tmp_path / "repo")
     db = tmp_path / "state" / "live.db"
+    sync = pulled_sync(repo, db, keep_history=True)
     store = write_store(db, "n", "1")
     try:
-        sync = make_sync(repo, db, keep_history=True)
         sync.push(store, "first")
         store.kv_set("n", "2")
         sync.push(store, "second")
@@ -265,18 +288,22 @@ def test_push_retries_then_raises_and_redacts(origin, tmp_path):
             )
         return subprocess.run(cmd, **kw)
 
+    sync = pulled_sync(repo, db, runner=runner, sleep=sleeps.append)
     store = write_store(db, "k", "v")
     try:
-        sync = make_sync(repo, db, runner=runner, sleep=sleeps.append)
         with pytest.raises(StateSyncError) as ei:
             sync.push(store, "periodic")
     finally:
         store.close()
+    assert not isinstance(ei.value, StateSyncConflict)
     assert len(pushes) == 3
     assert len(sleeps) == 2
     assert "SECRET123" not in str(ei.value)
     assert "***@github.com" in str(ei.value)
-    assert all("+" in c[-1] and c[-1].endswith(f":refs/heads/{BRANCH}") for c in pushes)
+    for c in pushes:
+        assert not c[-1].startswith("+")  # never a blind force push
+        assert c[-1].endswith(f":refs/heads/{BRANCH}")
+        assert f"--force-with-lease=refs/heads/{BRANCH}:" in c
 
 
 def test_push_recovers_after_transient_failure(origin, tmp_path):
@@ -291,13 +318,175 @@ def test_push_recovers_after_transient_failure(origin, tmp_path):
                 return subprocess.CompletedProcess(cmd, 1, b"", b"transient")
         return subprocess.run(cmd, **kw)
 
+    sync = pulled_sync(repo, db, runner=runner)
     store = write_store(db, "k", "v")
     try:
-        make_sync(repo, db, runner=runner).push(store, "periodic")
+        sync.push(store, "periodic")
     finally:
         store.close()
     assert calls["push"] == 2
     assert git(origin, "ls-tree", "--name-only", BRANCH) == "live.db"
+
+
+# --------------------------------------------------------------------------- #
+# compare-and-swap (force-with-lease) semantics
+# --------------------------------------------------------------------------- #
+def test_push_before_pull_raises(origin, tmp_path):
+    repo = clone(origin, tmp_path / "repo")
+    db = tmp_path / "state" / "live.db"
+    store = write_store(db, "k", "v")
+    try:
+        with pytest.raises(StateSyncError, match="push before pull"):
+            make_sync(repo, db).push(store, "exit")
+    finally:
+        store.close()
+    assert git(origin, "branch", "--list", BRANCH) == ""
+
+
+def test_first_push_uses_empty_lease_and_records_base(origin, tmp_path):
+    repo = clone(origin, tmp_path / "repo")
+    db = tmp_path / "state" / "live.db"
+    seen: list[list[str]] = []
+
+    def runner(cmd, **kw):
+        if cmd[1] == "push":
+            seen.append(cmd)
+        return subprocess.run(cmd, **kw)
+
+    sync = pulled_sync(repo, db, runner=runner)
+    assert sync.base_sha is None
+    store = write_store(db, "k", "v")
+    try:
+        sync.push(store, "first")
+        first = sync.base_sha
+        assert first == git(origin, "rev-parse", BRANCH)
+        sync.push(store, "second")
+    finally:
+        store.close()
+    assert f"--force-with-lease=refs/heads/{BRANCH}:" in seen[0]
+    assert f"--force-with-lease=refs/heads/{BRANCH}:{first}" in seen[1]
+    assert sync.base_sha == git(origin, "rev-parse", BRANCH) != first
+
+
+def test_concurrent_writer_raises_conflict_and_keeps_remote(origin, tmp_path):
+    seed_repo = clone(origin, tmp_path / "seed-runner")
+    seed_db = tmp_path / "seed" / "live.db"
+    seed = pulled_sync(seed_repo, seed_db)
+    s = write_store(seed_db, "who", "seed")
+    try:
+        seed.push(s, "seed")
+    finally:
+        s.close()
+
+    # A and B both restore the same snapshot
+    a_db, b_db = tmp_path / "a" / "live.db", tmp_path / "b" / "live.db"
+    a = pulled_sync(clone(origin, tmp_path / "ra"), a_db)
+    b = pulled_sync(clone(origin, tmp_path / "rb"), b_db)
+    assert a.base_sha == b.base_sha
+
+    sb = Store(b_db)
+    try:
+        sb.kv_set("who", "B")
+        b.push(sb, "b-wins")
+    finally:
+        sb.close()
+    b_tip = git(origin, "rev-parse", BRANCH)
+
+    sa = Store(a_db)
+    try:
+        sa.kv_set("who", "A")
+        with pytest.raises(StateSyncConflict, match="another writer"):
+            a.push(sa, "a-loses")
+    finally:
+        sa.close()
+
+    assert git(origin, "rev-parse", BRANCH) == b_tip
+    check = pulled_sync(clone(origin, tmp_path / "rc"), tmp_path / "c" / "live.db")
+    assert check.base_sha == b_tip
+    sc = Store(tmp_path / "c" / "live.db")
+    try:
+        assert sc.kv_get("who") == "B"
+    finally:
+        sc.close()
+
+
+def test_conflict_is_not_retried(origin, tmp_path):
+    repo = clone(origin, tmp_path / "repo")
+    db = tmp_path / "state" / "live.db"
+    pushes = {"n": 0}
+
+    def runner(cmd, **kw):
+        if cmd[1] == "push":
+            pushes["n"] += 1
+        return subprocess.run(cmd, **kw)
+
+    sync = pulled_sync(repo, db, runner=runner)
+    # someone else creates the branch after our (empty) pull
+    _push_raw_blob(clone(origin, tmp_path / "other"), b"SQLite format 3\x00other")
+    store = write_store(db, "k", "v")
+    try:
+        with pytest.raises(StateSyncConflict):
+            sync.push(store, "exit")
+    finally:
+        store.close()
+    assert pushes["n"] == 1
+
+
+def test_lost_push_response_is_success(origin, tmp_path):
+    """Push landed but the client saw a transport error: the retry is rejected by
+    the lease, the re-fetch shows our own commit on the remote -> success."""
+    repo = clone(origin, tmp_path / "repo")
+    db = tmp_path / "state" / "live.db"
+    calls = {"push": 0}
+
+    def runner(cmd, **kw):
+        if cmd[1] == "push":
+            calls["push"] += 1
+            if calls["push"] == 1:
+                real = subprocess.run(cmd, **kw)
+                assert real.returncode == 0
+                return subprocess.CompletedProcess(
+                    cmd, 128, b"", b"fatal: the remote end hung up unexpectedly"
+                )
+        return subprocess.run(cmd, **kw)
+
+    sync = pulled_sync(repo, db, runner=runner)
+    store = write_store(db, "k", "v")
+    try:
+        sync.push(store, "periodic")
+        landed = git(origin, "rev-parse", BRANCH)
+        assert sync.base_sha == landed
+        # and the next push chains from it without a conflict
+        store.kv_set("k", "w")
+        sync.push(store, "exit")
+    finally:
+        store.close()
+    assert calls["push"] >= 3
+    assert git(origin, "rev-parse", BRANCH) == sync.base_sha != landed
+
+
+def test_remote_hook_rejection_is_not_a_conflict(origin, tmp_path):
+    repo = clone(origin, tmp_path / "repo")
+    db = tmp_path / "state" / "live.db"
+
+    def runner(cmd, **kw):
+        if cmd[1] == "push":
+            return subprocess.CompletedProcess(
+                cmd,
+                1,
+                b"",
+                b" ! [remote rejected] abc -> live-state (protected branch hook declined)",
+            )
+        return subprocess.run(cmd, **kw)
+
+    sync = pulled_sync(repo, db, runner=runner)
+    store = write_store(db, "k", "v")
+    try:
+        with pytest.raises(StateSyncError, match="refused") as ei:
+            sync.push(store, "exit")
+    finally:
+        store.close()
+    assert not isinstance(ei.value, StateSyncConflict)
 
 
 def test_git_commands_use_safe_subprocess_options(tmp_path):
