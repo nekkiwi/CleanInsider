@@ -9,21 +9,21 @@ Every quantity attached to an event is computable at the event's acceptance time
 
 from __future__ import annotations
 
-import re
-
 import numpy as np
 import pandas as pd
 
-ET = "America/New_York"
+# Role regexes live in one module shared with the live daemon (pre-registered:
+# identical CEO/CFO logic in research and live). Re-exported for callers.
+from src.common.insider_roles import (  # noqa: F401
+    CEO_RE,
+    CFO_RE,
+    DIR_RE,
+    PRES_RE,
+    TEN_RE,
+    VICE_RE,
+)
 
-# Word-boundary role regexes (v1 used bare substrings: 'vp' hit 'svp'-free words,
-# 'dir' hit e.g. 'indirect'; 'cfo' could hit nothing else but keep boundaries).
-CEO_RE = re.compile(r"(?<![a-z])ceo(?![a-z])|chief executive|principal executive", re.I)
-CFO_RE = re.compile(r"(?<![a-z])cfo(?![a-z])|chief financial|principal financial", re.I)
-PRES_RE = re.compile(r"(?<![a-z])pres(?:ident)?(?![a-z])", re.I)
-VICE_RE = re.compile(r"vice\s*pres|(?<![a-z])[es]?vp(?![a-z])", re.I)
-DIR_RE = re.compile(r"(?<![a-z])dir(?:ector)?(?![a-z])", re.I)
-TEN_RE = re.compile(r"10%|ten percent", re.I)
+ET = "America/New_York"
 
 
 def role_flags(title: pd.Series) -> pd.DataFrame:
@@ -109,12 +109,14 @@ def add_cluster(f: pd.DataFrame, window_days: int = 30) -> pd.DataFrame:
             hi = j
             while hi + 1 < len(idx) and ts[hi + 1] == ts[j]:
                 hi += 1
-            out[idx[j]] = len(set(ins[lo:hi + 1]))
+            out[idx[j]] = len(set(ins[lo : hi + 1]))
     f["cluster"] = out
     return f.sort_values("acceptance_dt").reset_index(drop=True)
 
 
-def dedupe_trading_days(ev: pd.DataFrame, td_index: pd.Series, gap: int = 5) -> pd.DataFrame:
+def dedupe_trading_days(
+    ev: pd.DataFrame, td_index: pd.Series, gap: int = 5
+) -> pd.DataFrame:
     """Keep an event only if no KEPT event for the same ticker occurred within the
     previous `gap` trading days. `td_index` = trading-day ordinal of each event."""
     ev = ev.assign(_td=td_index.values).sort_values("acceptance_dt")
