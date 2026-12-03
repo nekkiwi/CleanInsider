@@ -788,6 +788,7 @@ class LiveDaemon:
         except BrokerError as e:
             lines.append(f"equity: unavailable ({e})")
         lines += self._prereg_lines()
+        lines += self._shadow_lines()
         self.notifier.send(alert_daily_summary(lines, day.isoformat()))
         log.info("daily report", extra={"lines": lines})
         self.store.kv_set(key, day.isoformat())
@@ -831,6 +832,35 @@ class LiveDaemon:
         except Exception as e:  # noqa: BLE001 - report must still go out
             log.exception("prereg report failed")
             return [f"prereg: error {type(e).__name__}"]
+
+    #: hard wall-clock budget of the shadow line (src/live/shadow.py)
+    shadow_timeout_s: float = 60.0
+
+    def _shadow_lines(self) -> list[str]:
+        """Variant A only: ONE line with the shadow variants B / C evaluated
+        on A's own fills (docs/PREREGISTRATION_B.md, _C.md). Read-only market
+        data, a hard time budget, any failure swallowed with a warning: it can
+        never affect trading, the state push or the report itself."""
+        if self.cfg.variant != "A":
+            return []
+        try:
+            from src.live.shadow import daily_shadow_line
+
+            minute_bars = getattr(self.md, "minute_bars", None)
+            if minute_bars is None:
+                return []
+            line = daily_shadow_line(
+                self.store,
+                minute_bars,
+                self.cal,
+                self.clock.now(),
+                exit_minutes_before_close=self.cfg.execution.exit_minutes_before_close,
+                timeout_s=self.shadow_timeout_s,
+            )
+        except Exception:  # noqa: BLE001 - informational only
+            log.warning("shadow line failed", exc_info=True)
+            return []
+        return [line] if line else []
 
 
 def _ctx_detail(ctx: SignalContext, ev: EventRow) -> dict:

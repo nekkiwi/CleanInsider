@@ -64,7 +64,39 @@ research filings 2025–2026 through the live signal code (identical with
 `--basis vwap`); `pytest tests/live/test_source_parity.py` re-checks 150 SEC Form 4
 documents against the OpenInsider research rows offline.
 
-## Variant B (TP/SL ±4 %, side-by-side A/B test)
+## Shadow variants B and C (primary B/C evaluation)
+
+Since 2026-12-03 variants B (TP +4 % / SL −4 %, `docs/PREREGISTRATION_B.md`) and
+C (TP +4 % / SL −3 %, `docs/PREREGISTRATION_C.md`) are evaluated as **shadows of
+variant A**: no orders, no second account. `src/live/shadow.py` replays each
+closed A trade from A's actual entry fill on historical SIP 1-minute bars
+(conservative OCO fill model: RTH-only triggers, stop first on a bar touching
+both, stop at min(stop, open) − 7 bps, TP at the limit, time exit = A's own
+time-exit fill when A time-exited that session). A calibration run at A's own
+±5 % is compared with A's real trades and its bias is shown next to every
+shadow number (flagged UNRELIABLE if |bias| > 15 bps after 30 trades).
+
+- A's daily summary gets ONE extra line, e.g.
+  `shadow B: n=12, mean +41.0bps (d vs A -3.2); C: …; bias +1.1bps n=12`.
+  It runs in a worker thread with a 60 s budget; any error or timeout only logs a
+  warning (A's trading, state push and the rest of the report are unaffected).
+  Completed per-trade results are cached in A's store as derived kv rows
+  `shadow:v1:<entry coid>` (recomputable; nothing else is written).
+- Full report (read-only, recomputed from scratch with A's keys):
+
+  ```bash
+  python run_live.py shadow-report [--db a.plain.db] [--variants B,C] [--json] [--trades]
+  ```
+
+  Per variant: N, mean / SD / median net excess, hit rate, exit mix, the
+  pre-registered sequential stop status, and the paired test vs A on the same
+  trades (two-sided, Bonferroni α 0.025 per comparison, O'Brien–Fleming
+  |t| ≥ 3.183 at N = 100 and ≥ 2.251 at N = 200).
+
+The live variant-B instance below stays dormant (`LIVE_B_ENABLED` unset) and is
+not needed for the B evaluation.
+
+## Variant B (TP/SL ±4 %, side-by-side A/B test — dormant)
 
 `config/live_b.yaml` implements `docs/PREREGISTRATION_B.md`: variant A's spec with
 **one** change, take-profit +4 % / stop-loss −4 %. B is a fully separate instance

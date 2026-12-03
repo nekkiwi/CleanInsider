@@ -7,6 +7,7 @@
   python run_live.py flatten --yes-i-really-mean-it [--include-sweep]
   python run_live.py prereg-report [--enforce] [--trades]
   python run_live.py ab-report --a-db a.plain.db --b-db b.plain.db [--json]
+  python run_live.py shadow-report [--db live.plain.db] [--variants B,C] [--json]
   python run_live.py gen-state-key
   python run_live.py seal-logs --out live-logs.tar.gz.enc
   python run_live.py decrypt --in live.db --out live.plain.db
@@ -416,6 +417,49 @@ def cmd_ab_report(cfg: LiveConfig, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_shadow_report(cfg: LiveConfig, args: argparse.Namespace) -> int:
+    """Shadow variants B / C evaluated on variant A's realised fills
+    (docs/PREREGISTRATION_B.md, docs/PREREGISTRATION_C.md, src/live/shadow.py).
+    Recomputed from scratch from A's store (read-only) + historical SIP minute
+    bars fetched with A's keys; the calibration (model at A's own +-5% vs A's
+    actual trades) is always reported alongside."""
+    from src.live.market_data import AlpacaMarketData
+    from src.live.prereg import PREREG_SPECS
+    from src.live.shadow import CALIBRATION, shadow_report
+
+    if cfg.variant != "A":
+        print("shadow-report: run with variant A's config", file=sys.stderr)
+        return 2
+    names = [v.strip().upper() for v in args.variants.split(",") if v.strip()]
+    bad = [v for v in names if v not in PREREG_SPECS or v == CALIBRATION]
+    if not names or bad:
+        print(f"shadow-report: unknown variants {bad or names}", file=sys.stderr)
+        return 2
+    db = Path(args.db) if args.db else Path(cfg.storage.db_path)
+    if not db.is_file():
+        print(f"shadow-report: no such store {db}", file=sys.stderr)
+        return 2
+    k, s = _keys(cfg)
+    store = Store(db)
+    try:
+        rep = shadow_report(
+            store,
+            AlpacaMarketData(k, s).minute_bars,
+            MarketCalendar(),
+            datetime.now(timezone.utc),
+            variants=names,
+            exit_minutes_before_close=cfg.execution.exit_minutes_before_close,
+            include_trades=args.trades,
+        )
+    finally:
+        store.close()
+    if args.json:
+        print(json.dumps(rep.to_dict(), indent=2, default=str))
+    else:
+        print("\n".join(rep.lines()))
+    return 0
+
+
 def cmd_gen_state_key(cfg: LiveConfig, args: argparse.Namespace) -> int:
     """Print a new STATE_ENCRYPTION_KEY. Store it as a repo secret AND in a
     password manager: without it the live-state snapshot cannot be restored."""
@@ -531,6 +575,14 @@ def build_parser() -> argparse.ArgumentParser:
     ab.add_argument("--a-db", required=True, help="decrypted variant A live.db")
     ab.add_argument("--b-db", required=True, help="decrypted variant B live.db")
     ab.add_argument("--json", action="store_true", help="full JSON output")
+    sh = sub.add_parser(
+        "shadow-report",
+        help="shadow variants B/C on variant A's fills (pre-registered evaluation)",
+    )
+    sh.add_argument("--db", default=None, help="A's (decrypted) live.db")
+    sh.add_argument("--variants", default="B,C", help="comma list, default B,C")
+    sh.add_argument("--json", action="store_true", help="full JSON output")
+    sh.add_argument("--trades", action="store_true", help="include per-trade rows")
     gk = sub.add_parser(
         "gen-state-key", help="print a new STATE_ENCRYPTION_KEY (AES-256-GCM)"
     )
@@ -550,7 +602,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--started", type=int, required=True, help="session start, unix epoch s"
     )
     # allow --config after the subcommand too
-    for sp in (r, st, k, rp, f, pr, ab, gk, sl, dc, ch):
+    for sp in (r, st, k, rp, f, pr, ab, sh, gk, sl, dc, ch):
         sp.add_argument("--config", default=argparse.SUPPRESS)
     return p
 
@@ -579,6 +631,7 @@ def main(argv: list[str] | None = None) -> int:
         "flatten": cmd_flatten,
         "prereg-report": cmd_prereg_report,
         "ab-report": cmd_ab_report,
+        "shadow-report": cmd_shadow_report,
         "gen-state-key": cmd_gen_state_key,
         "seal-logs": cmd_seal_logs,
         "decrypt": cmd_decrypt,
