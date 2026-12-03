@@ -118,6 +118,21 @@ MIGRATIONS: list[str] = [
     ALTER TABLE signals ADD COLUMN cooldown_anchor_at TEXT;
     CREATE INDEX ix_signals_anchor ON signals(ticker, cooldown_anchor_at);
     """,
+    # v4: T-bill ETF cash sweep orders, kept apart from strategy orders so
+    # reconcile / protection / exits / risk counts / prereg stats never see them
+    """
+    CREATE TABLE sweep_orders (
+        client_order_id TEXT PRIMARY KEY,
+        day TEXT NOT NULL, direction TEXT NOT NULL, seq INTEGER NOT NULL,
+        symbol TEXT NOT NULL, side TEXT NOT NULL,
+        qty REAL NOT NULL, limit_price REAL,
+        status TEXT NOT NULL,
+        filled_qty REAL NOT NULL DEFAULT 0, filled_avg_price REAL,
+        broker_order_id TEXT, error TEXT,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE INDEX ix_sweep_day ON sweep_orders(day, direction);
+    """,
 ]
 
 TERMINAL_ORDER_STATUSES = frozenset(
@@ -223,6 +238,29 @@ class SignalRow:
     detail: dict[str, Any]
     # acceptance time if this filing anchors the issuer cooldown, else None
     cooldown_anchor_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class SweepOrderRow:
+    client_order_id: str
+    day: date
+    direction: str  # in | out
+    seq: int
+    symbol: str
+    side: str
+    qty: float
+    limit_price: float | None
+    status: str
+    filled_qty: float
+    filled_avg_price: float | None
+    broker_order_id: str | None
+    error: str | None
+    created_at: datetime
+    updated_at: datetime
+
+    @property
+    def is_terminal(self) -> bool:
+        return self.status in TERMINAL_ORDER_STATUSES
 
 
 @dataclass(frozen=True)
@@ -773,6 +811,83 @@ class Store:
         exp = parse_iso(rows[0]["expires_at"])
         return str(rows[0]["holder"]) if exp and exp > now else None
 
+    # ------------------------------------------------------------------ #
+    # cash sweep orders
+    # ------------------------------------------------------------------ #
+    def insert_sweep_order(
+        self,
+        client_order_id: str,
+        *,
+        day: date,
+        direction: str,
+        seq: int,
+        symbol: str,
+        side: str,
+        qty: float,
+        limit_price: float | None,
+        now: datetime,
+        status: str = "pending_submit",
+    ) -> bool:
+        """Write-ahead row BEFORE submitting. False if the id already exists."""
+        with self.tx() as c:
+            cur = c.execute(
+                """INSERT INTO sweep_orders (client_order_id, day, direction, seq,
+                       symbol, side, qty, limit_price, status, created_at, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(client_order_id) DO NOTHING""",
+                (
+                    client_order_id,
+                    day.isoformat(),
+                    direction,
+                    seq,
+                    symbol,
+                    side,
+                    qty,
+                    limit_price,
+                    status,
+                    iso(now),
+                    iso(now),
+                ),
+            )
+            return cur.rowcount == 1
+
+    def update_sweep_order(
+        self, client_order_id: str, now: datetime, **fields: Any
+    ) -> None:
+        allowed = {
+            "status",
+            "filled_qty",
+            "filled_avg_price",
+            "broker_order_id",
+            "error",
+            "qty",
+            "limit_price",
+        }
+        bad = set(fields) - allowed
+        if bad:
+            raise ValueError(f"unknown sweep order fields {bad}")
+        sets = ", ".join(f"{k}=?" for k in fields)
+        self._x(
+            f"UPDATE sweep_orders SET {sets}, updated_at=? WHERE client_order_id=?",
+            (*fields.values(), iso(now), client_order_id),
+        )
+
+    def sweep_orders(
+        self, *, day: date | None = None, open_only: bool = False
+    ) -> list[SweepOrderRow]:
+        sql, params = "SELECT * FROM sweep_orders WHERE 1=1", []
+        if day is not None:
+            sql += " AND day=?"
+            params.append(day.isoformat())
+        rows = [_sweep(r) for r in self._q(sql + " ORDER BY created_at", tuple(params))]
+        return [r for r in rows if not r.is_terminal] if open_only else rows
+
+    def get_sweep_order(self, client_order_id: str) -> SweepOrderRow | None:
+        rows = self._q(
+            "SELECT * FROM sweep_orders WHERE client_order_id=?", (client_order_id,)
+        )
+        return _sweep(rows[0]) if rows else None
+
     def kv_get(self, key: str) -> str | None:
         rows = self._q("SELECT value FROM kv WHERE key=?", (key,))
         return str(rows[0]["value"]) if rows else None
@@ -868,4 +983,24 @@ def _signal(r: sqlite3.Row) -> SignalRow:
         status=r["status"],
         detail=json.loads(r["detail"]) if r["detail"] else {},
         cooldown_anchor_at=parse_iso(r["cooldown_anchor_at"]),
+    )
+
+
+def _sweep(r: sqlite3.Row) -> SweepOrderRow:
+    return SweepOrderRow(
+        client_order_id=r["client_order_id"],
+        day=_d(r["day"]),  # type: ignore[arg-type]
+        direction=r["direction"],
+        seq=int(r["seq"]),
+        symbol=r["symbol"],
+        side=r["side"],
+        qty=float(r["qty"]),
+        limit_price=r["limit_price"],
+        status=r["status"],
+        filled_qty=float(r["filled_qty"] or 0.0),
+        filled_avg_price=r["filled_avg_price"],
+        broker_order_id=r["broker_order_id"],
+        error=r["error"],
+        created_at=parse_iso(r["created_at"]),  # type: ignore[arg-type]
+        updated_at=parse_iso(r["updated_at"]),  # type: ignore[arg-type]
     )

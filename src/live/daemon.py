@@ -55,6 +55,7 @@ from src.live.state_sync import (
     StateSyncError,
 )
 from src.live.store import EventRow, SignalRow, Store
+from src.live.sweep import CashSweeper
 
 log = logging.getLogger(__name__)
 
@@ -163,6 +164,9 @@ class LiveDaemon:
             broker, store, market_data, self.risk, cal, cfg, notifier, clock
         )
         self.pm = PositionManager(broker, store, cal, cfg, notifier, self.risk, clock)
+        self.sweeper = CashSweeper(
+            broker, store, market_data, cal, cfg, notifier, clock, self.risk
+        )
         self._stop = False
         self._started_at: datetime | None = None
         self._last: dict[str, datetime] = {}
@@ -347,6 +351,7 @@ class LiveDaemon:
             except BrokerError as e:
                 log.warning("reset without HWM rebase", extra={"error": str(e)})
             self.store.reset_kill_switch(st.kill_reset_by or "control", now, rebase)
+            self.sweeper.resume()  # a flatten --include-sweep suspended it
             self.notifier.send(
                 Alert(
                     "Kill switch reset",
@@ -363,7 +368,11 @@ class LiveDaemon:
                 log.warning("flatten requested; waiting for regular hours")
                 return
             n = self.pm.flatten_all()
-            if self.pm.all_exiting():
+            sweep_done = True
+            if st.flatten_include_sweep and self.cfg.cash_sweep.enabled:
+                n += self.sweeper.liquidate()
+                sweep_done = self.sweeper.liquidation_working()
+            if self.pm.all_exiting() and sweep_done:
                 rid = st.flatten_request_id or ""
                 self.control.update(lambda s: mark_flatten_done(s, rid), "flatten done")
                 self.notifier.send(
@@ -431,6 +440,10 @@ class LiveDaemon:
                 self._guard("cancel_stale", self.execution.cancel_stale_entries)
                 self._guard("protect", self.pm.ensure_protection)
                 self._guard("time_exits", self.pm.run_time_exits)
+            if self.cfg.cash_sweep.enabled and self._due(
+                "sweep", self.cfg.cash_sweep.check_interval_s, now
+            ):
+                self._guard("sweep", self.sweeper.run)
         if (market_active or in_poll_window) and self._due(
             "reconcile", self.cfg.execution.reconcile_interval_min * 60, now
         ):
@@ -715,6 +728,8 @@ class LiveDaemon:
                 f"equity: {acct.equity:,.2f}"
                 + (f" ({ret:+.2%} today)" if ret is not None else "")
             )
+            if self.cfg.cash_sweep.enabled:
+                lines += self.sweeper.summary_lines(acct, self.broker.list_positions())
         except BrokerError as e:
             lines.append(f"equity: unavailable ({e})")
         lines += self._prereg_lines()

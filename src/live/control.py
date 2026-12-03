@@ -119,6 +119,8 @@ class ControlState:
     flatten_requested_at: Optional[datetime] = None
     flatten_requested_by: Optional[str] = None
     flatten_done_id: Optional[str] = None
+    # flatten also sells the cash-sweep T-bill ETF (default: leave it)
+    flatten_include_sweep: bool = False
     lease: Optional[Lease] = None
     # Set by release_lease(..., now=...): lets the watchdog tell a clean
     # session handoff from a daemon that died holding nothing.
@@ -178,6 +180,7 @@ class ControlState:
                 flatten_requested_at=_dt_from_json(raw.get("flatten_requested_at")),
                 flatten_requested_by=_opt_str(raw.get("flatten_requested_by")),
                 flatten_done_id=_opt_str(raw.get("flatten_done_id")),
+                flatten_include_sweep=bool(raw.get("flatten_include_sweep", False)),
                 lease=lease,
                 lease_released_at=_dt_from_json(raw.get("lease_released_at")),
             )
@@ -238,13 +241,17 @@ def reset_kill(state: ControlState, by: str, now: datetime) -> ControlState:
     )
 
 
-def request_flatten(state: ControlState, by: str, now: datetime) -> ControlState:
-    """Ask the daemon to flatten all positions (new request id every call)."""
+def request_flatten(
+    state: ControlState, by: str, now: datetime, include_sweep: bool = False
+) -> ControlState:
+    """Ask the daemon to flatten all positions (new request id every call).
+    ``include_sweep`` also sells the cash-sweep ETF."""
     return replace(
         state,
         flatten_request_id=uuid.uuid4().hex,
         flatten_requested_at=_aware(now),
         flatten_requested_by=by,
+        flatten_include_sweep=include_sweep,
     )
 
 

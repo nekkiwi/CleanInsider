@@ -118,6 +118,8 @@ class FakeBroker:
         self.fail_next_submit: Optional[Exception] = None
         self.fail_reads: Optional[Exception] = None
         self._ids = itertools.count(1)
+        # opt-in: fills move account cash (cash-sweep tests)
+        self.track_cash = False
 
     # -- internals ---------------------------------------------------- #
     def _all(self) -> list[BrokerOrder]:
@@ -303,6 +305,9 @@ class FakeBroker:
         self._move(parent.symbol, "sell", leg_qty, price)
 
     def _move(self, symbol: str, side: str, qty: float, price: float) -> None:
+        if self.track_cash:
+            delta = -qty * price if side == "buy" else qty * price
+            self.account = replace(self.account, cash=self.account.cash + delta)
         cur = self.positions.get(symbol)
         cur_qty = cur.qty if cur else 0.0
         new_qty = cur_qty + qty if side == "buy" else cur_qty - qty

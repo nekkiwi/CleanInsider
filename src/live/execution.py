@@ -35,6 +35,7 @@ from src.live.market_data import LiveSnapshot, MarketData
 from src.live.notify import Notifier, alert_error
 from src.live.risk import RiskManager
 from src.live.store import SignalRow, Store
+from src.live.sweep import open_buy_notional, strategy_orders, strategy_positions
 
 log = logging.getLogger(__name__)
 
@@ -275,7 +276,15 @@ class ExecutionEngine:
         except BrokerError as e:
             self.risk.record_api_error(f"pre-entry reads: {e}", e)
             return "error"
-        account, positions, open_orders = view.account, view.positions, view.open_orders
+        account = view.account
+        # the cash-sweep ETF is cash, not exposure: excluded from gross,
+        # position counts and duplicate checks (sizing still uses TOTAL equity)
+        sweep = self.cfg.sweep_symbols
+        positions = strategy_positions(view.positions, sweep)
+        open_orders = strategy_orders(view.open_orders, sweep)
+        if symbol in sweep:
+            self.store.set_signal_status(sig.accession, "skipped", "sweep_symbol")
+            return "skipped"
 
         # (4) broker-side duplicates by symbol
         if any(p.symbol == symbol for p in positions) or any(
@@ -313,8 +322,14 @@ class ExecutionEngine:
             if o.side == "buy"
         )
         remaining = self.cfg.risk.max_gross_exposure * account.equity - gross_now
+        # never borrow: also cap at cash not yet promised to open buys
+        # (research sim: alloc = min(slot, cash, gross room))
+        cash_free = account.cash - open_buy_notional(view.open_orders)
         qty = size_order(
-            account.equity, price.limit_price, self.cfg.risk.per_name_pct, remaining
+            account.equity,
+            price.limit_price,
+            self.cfg.risk.per_name_pct,
+            min(remaining, cash_free),
         )
         if qty < 1:
             self.store.set_signal_status(sig.accession, "skipped", "size_zero")

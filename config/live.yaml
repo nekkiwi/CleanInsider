@@ -64,6 +64,20 @@ execution:
   order_sync_interval_s: 15
   orphan_lookback_days: 45
 
+cash_sweep:
+  # Idle cash -> T-bill ETF. Cash management only (not part of the
+  # pre-registered rule). Off until the operator flips it; see README_LIVE.
+  enabled: false
+  symbols: [SGOV, BIL]                 # buy the first with a usable quote
+  cash_buffer_pct: 0.15                # ~1.5 slots of free cash for entries
+  sweep_in_hysteresis_pct: 0.05
+  min_sweep_usd: 500
+  sweep_in_time: "15:45"               # ET; same offset before early closes
+  limit_buffer_bps: 5                  # marketable limit ask+/bid- 5 bps
+  max_spread_pct: 0.003
+  order_ttl_s: 120
+  sweep_when_killed: true
+
 schedule:
   poll_start: "06:00"                  # America/New_York
   poll_end: "20:00"

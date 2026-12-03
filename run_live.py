@@ -4,7 +4,7 @@
   python run_live.py status
   python run_live.py reset-kill-switch --by "<your name>"
   python run_live.py replay --from 2026-11-01 --to 2026-12-01 [--output out.jsonl]
-  python run_live.py flatten --yes-i-really-mean-it
+  python run_live.py flatten --yes-i-really-mean-it [--include-sweep]
   python run_live.py prereg-report [--enforce] [--trades]
 
 Paper by default. Live needs ``paper: false`` in YAML AND env
@@ -285,7 +285,10 @@ def cmd_flatten(cfg: LiveConfig, args: argparse.Namespace) -> int:
         return 2
     control = make_control_plane(cfg.state_sync, cfg.storage.db_path)
     now = datetime.now(timezone.utc)
-    st = control.update(lambda c: request_flatten(c, "cli", now), "flatten request")
+    st = control.update(
+        lambda c: request_flatten(c, "cli", now, include_sweep=args.include_sweep),
+        "flatten request",
+    )
     holder = st.lease.holder if st.lease and st.lease.expires_at > now else None
     print(
         json.dumps(
@@ -359,6 +362,11 @@ def build_parser() -> argparse.ArgumentParser:
         "flatten", help="market-sell all bot positions + trip kill switch"
     )
     f.add_argument("--yes-i-really-mean-it", action="store_true")
+    f.add_argument(
+        "--include-sweep",
+        action="store_true",
+        help="also sell the cash-sweep T-bill ETF (default: leave it)",
+    )
     pr = sub.add_parser(
         "prereg-report", help="pre-registered forward-test stats and stop status"
     )

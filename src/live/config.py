@@ -147,6 +147,42 @@ class ExecutionConfig(_Strict):
         return self
 
 
+class CashSweepConfig(_Strict):
+    """Idle cash -> T-bill ETF. Cash management only: never touches the
+    pre-registered signal/sizing; strategy entries never wait for a sweep."""
+
+    enabled: bool = False
+    # first symbol with a usable quote is bought; any held one is sold
+    symbols: list[str] = ["SGOV", "BIL"]
+    # settled-cash buffer kept free for entries (fraction of total equity);
+    # 0.15 = 1.5 strategy slots, so an entry never needs a sweep sale first
+    cash_buffer_pct: float = Field(0.15, ge=0.0, le=1.0)
+    # sweep IN only if free cash > buffer + this (fraction of equity)
+    sweep_in_hysteresis_pct: float = Field(0.05, ge=0.0, le=1.0)
+    min_sweep_usd: float = Field(500.0, ge=0)
+    # ET time on a normal day; on early closes the same offset before the close
+    sweep_in_time: time = time(15, 45)
+    # marketable limit: ask + buffer (buy) / bid - buffer (sell), capped
+    limit_buffer_bps: float = Field(5.0, ge=0, le=25)
+    max_spread_pct: float = Field(0.003, gt=0)
+    max_quote_age_s: float = Field(60.0, gt=0)
+    # cancel a working sweep order after this long and re-plan
+    order_ttl_s: float = Field(120.0, gt=0)
+    check_interval_s: float = Field(15.0, ge=1)
+    # kill switch: keep replenishing / sweeping in (entries stop regardless)
+    sweep_when_killed: bool = True
+    # rough yield estimate for the daily summary only (no trading effect)
+    assumed_annual_yield: float = Field(0.04, ge=0, le=0.2)
+
+    @field_validator("symbols")
+    @classmethod
+    def _symbols(cls, v: list[str]) -> list[str]:
+        out = [s.strip().upper() for s in v if s and s.strip()]
+        if not out:
+            raise ValueError("cash_sweep.symbols must not be empty")
+        return out
+
+
 class ScheduleConfig(_Strict):
     poll_start: time = time(6, 0)
     poll_end: time = time(20, 0)
@@ -179,9 +215,21 @@ class LiveConfig(_Strict):
     strategy: StrategyConfig = StrategyConfig()
     risk: RiskConfig = RiskConfig()
     execution: ExecutionConfig = ExecutionConfig()
+    cash_sweep: CashSweepConfig = CashSweepConfig()
     schedule: ScheduleConfig = ScheduleConfig()
     storage: StorageConfig = StorageConfig()
     state_sync: StateSyncConfig = StateSyncConfig()
+
+    @property
+    def sweep_symbols(self) -> frozenset[str]:
+        """Symbols that are cash, not strategy positions (empty if disabled):
+        excluded from gross exposure, position counts, reconcile, protection,
+        time exits, flatten (unless asked) and the pre-registered stats."""
+        return (
+            frozenset(self.cash_sweep.symbols)
+            if self.cash_sweep.enabled
+            else frozenset()
+        )
 
 
 def load_config(

@@ -752,6 +752,8 @@ class PositionManager:
             if o.side == "buy" and _purpose_of(o.client_order_id) == "entry"
         } | {o.symbol for o in self.store.open_orders(purpose="entry")}
         for sym, bp in positions.items():
+            if sym in self.cfg.sweep_symbols:
+                continue  # cash-sweep ETF: managed by src.live.sweep, never adopted
             if sym in active_syms or sym in working_entry_syms:
                 continue  # entry still working: sync_orders opens it on completion
             ours = [

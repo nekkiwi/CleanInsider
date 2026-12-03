@@ -64,6 +64,40 @@ research filings 2025–2026 through the live signal code (identical with
 `--basis vwap`); `pytest tests/live/test_source_parity.py` re-checks 150 SEC Form 4
 documents against the OpenInsider research rows offline.
 
+## Cash sweep (T-bill ETF, optional)
+
+`cash_sweep.enabled: true` parks idle cash in a T-bill ETF (`SGOV`, fallback `BIL`).
+It is **cash management only** — the pre-registered signal and sizing are unchanged:
+
+- Keeps `cash_buffer_pct` (15 % ≈ 1.5 strategy slots) of total equity as free cash,
+  so an entry is always paid from cash and never waits for a sweep sale.
+  Free cash = cash − unfilled notional of open buy orders − one slot per pending
+  signal.
+- **Sweep out** (any time in RTH): free cash < buffer, e.g. right after an entry
+  fills → sell enough ETF to restore it. **Sweep in**: at `sweep_in_time` (15:45 ET,
+  12:45 on half days) and after strategy exits fill, buy ETF with free cash above
+  buffer + 5 % (ETF distributions arriving as cash are swept back in the same way).
+- No leverage, ever: a sweep buy must leave free cash ≥ buffer, and strategy
+  entries are capped at free cash. Gross exposure and position limits exclude the
+  ETF; per-name sizing and the drawdown kill switch use total equity.
+- Marketable limit orders, whole shares, RTH only, client ids `sw-YYYYMMDD-{i|o}N`
+  in their own table: reconcile, protection, time exits, risk counts and the
+  pre-registered stats ignore the ETF. A stale/halted/wide ETF quote is skipped
+  with one alert per day; working orders are re-read after a restart and
+  re-planned after `order_ttl_s`.
+- Kill switch: entries stop; the sweep keeps replenishing / sweeping in
+  (`sweep_when_killed`). `flatten` leaves the ETF; `flatten --include-sweep`
+  sells it and suspends the sweep until the kill switch is reset.
+- The daily summary adds strategy vs ETF share of equity, cash, and an
+  *estimated* accrued yield (`assumed_annual_yield`, display only).
+
+**Account type.** Use a **margin** account (Alpaca's default). In a cash account,
+proceeds of an ETF sale are unsettled until T+1 and buying with them risks
+good-faith violations; the bot itself never borrows either way. With equity under
+$25k, day-trade (PDT) rules can apply to same-day round trips (e.g. a sweep sold
+and bought back the same day, or a strategy TP/SL hit on the entry day) — verify
+the rules for your account with Alpaca before enabling the sweep on a small account.
+
 ## Paper first — the two-key live gate
 
 The daemon trades the **paper** account unless BOTH keys are turned:
