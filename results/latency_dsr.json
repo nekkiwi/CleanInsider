@@ -1,0 +1,20 @@
+{
+  "n_trials": 1470,
+  "headline_sharpe_ann": 0.509351828579108,
+  "sr0_ann": 0.9414161356454335,
+  "dsr_headline": 0.09035040633958369,
+  "best_trial": {
+    "rule": "r_liquid_ceocfo",
+    "mode": "d5_skip",
+    "exit": "tpsl",
+    "cost_mult": 1,
+    "subset": "all",
+    "n_obs": 2593
+  },
+  "best_sharpe_ann": 1.6008192090648496,
+  "dsr_best_normal": 0.9825466305386047,
+  "trial_sharpe_ann_std": 0.27992339177424647,
+  "n_trials_cost1": 710,
+  "sr0_ann_cost1": 0.9781681525948184,
+  "dsr_headline_cost1": 0.07318636654724044
+}
