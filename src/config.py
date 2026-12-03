@@ -35,10 +35,11 @@ MODELS_PATH = DATA_DIR / "models"
 
 # --- Scraping Parameters ---
 # User agent for making polite requests. SEC EDGAR requires a descriptive
-# User-Agent with a contact email; set SEC_USER_AGENT in .env to override.
+# User-Agent with a contact email: set SEC_USER_AGENT in .env (the default is a
+# placeholder -- no personal address in this public repo).
 REQUESTS_HEADER = {
     "User-Agent": os.environ.get(
-        "SEC_USER_AGENT", "CleanInsider research nekki.wi@gmail.com"
+        "SEC_USER_AGENT", "CleanInsiderResearch research@example.com"
     )
 }
 
