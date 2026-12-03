@@ -330,6 +330,15 @@ forces `PAPER_MODE=true` and never sets `LIVE_TRADING_CONFIRMED`.
 the workflow posts a high-priority ntfy message if a session fails or times out.
 Without `NTFY_TOPIC` you only see failures in the Actions tab / GitHub e-mail.
 
+**Self-chaining (cron fallback).** GitHub cron is best-effort (new schedules have
+stayed silent for hours). After a clean exit, a session checks
+`run_live.py chain-due` (trading day, before the 20:05 ET report, session ≥ 20 min).
+It dispatches its own workflow again only if no other run of that workflow is
+queued or running. Lease refusals and crashes never chain. All runs of one variant share
+a single concurrency group (`live-daemon` / `live-daemon-b`). Chaining keeps a
+trading day covered once *any* session has started. The first session of the day still
+needs the cron, or a manual dispatch if the cron does not fire.
+
 ### Public repo: what is world-readable and how it is protected
 
 The GitHub repository is **public**. Everything a workflow writes to it (branches,

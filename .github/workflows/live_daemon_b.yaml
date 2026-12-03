@@ -36,15 +36,17 @@ on:
         default: '5h45m'
         type: string
 
-# Own groups (never shared with variant A's `live-daemon` / `live-daemon-manual`):
-# B sessions queue only behind B sessions. The real mutual exclusion is the
-# lease on `live-control-b`.
+# One own group for all B sessions (never shared with variant A's
+# `live-daemon`): B sessions queue only behind B sessions. Self-chaining as in
+# live_daemon.yaml (cron fallback). The real mutual exclusion is the lease on
+# `live-control-b`.
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && 'live-daemon-b-manual' || 'live-daemon-b' }}
+  group: live-daemon-b
   cancel-in-progress: false
 
 permissions:
   contents: write # push the live-state-b / live-control-b branches
+  actions: write # self-chain: dispatch the next session
 
 jobs:
   daemon:
@@ -89,7 +91,26 @@ jobs:
           STATE_SYNC_BACKEND: git
           MAX_RUNTIME: ${{ inputs.max_runtime || '5h45m' }}
         run: |
+          echo "SESSION_START=$(date +%s)" >> "$GITHUB_ENV"
           python run_live.py run --config config/live_b.yaml --max-runtime "$MAX_RUNTIME" --exit-when-done
+
+      - name: Chain next session (cron fallback)
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! python run_live.py chain-due --config config/live_b.yaml --started "$SESSION_START"; then
+            exit 0
+          fi
+          others=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow live_daemon_b.yaml --limit 20 \
+            --json databaseId,status \
+            --jq "[.[] | select(.status != \"completed\" and .databaseId != ${GITHUB_RUN_ID})] | length")
+          if [ "${others:-0}" -gt 0 ]; then
+            echo "another B session is already queued/running; not chaining"
+            exit 0
+          fi
+          gh workflow run live_daemon_b.yaml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f max_runtime=5h45m
+          echo "dispatched next B session"
 
       - name: Seal daemon logs
         if: always()

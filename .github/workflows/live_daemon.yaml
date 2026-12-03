@@ -44,21 +44,26 @@ on:
         default: '5h45m'
         type: string
 
-# Scheduled sessions share the `live-daemon` group: a new session waits (never
-# cancels the running one) until the previous session exits and pushes state.
-# GitHub keeps only ONE pending run per group, so a manual dispatch gets its own
-# group (`live-daemon-manual`) -- otherwise it would replace a queued scheduled
-# session. The real mutual exclusion is the control-plane lease on the
-# `live-control` branch (src/live/control.py): a manual run started while a
-# scheduled session holds the lease waits up to state_sync.lease_wait_s and then
-# refuses to start; state pushes use --force-with-lease, so an overlapping
-# writer aborts instead of overwriting state.
+# SELF-CHAINING (cron fallback): GitHub cron is best-effort and new schedules
+# can stay silent for hours. A session that exits cleanly before the daily
+# report on a trading day dispatches its successor itself (`run_live.py
+# chain-due` decides; loop guards in src/live/chain.py), unless another run of
+# this workflow is already queued/running. workflow_dispatch via GITHUB_TOKEN
+# is explicitly allowed to start new runs.
+#
+# ALL sessions (scheduled, chained, manual) share the `live-daemon` group: a
+# new session waits (never cancels the running one) until the previous one
+# exits and pushes state; GitHub keeps one pending run per group, so a cron run
+# and a chained run never both wait for the lease. The real mutual exclusion is
+# the control-plane lease on `live-control` (src/live/control.py); state pushes
+# use --force-with-lease, so an overlapping writer aborts instead of overwriting.
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && 'live-daemon-manual' || 'live-daemon' }}
+  group: live-daemon
   cancel-in-progress: false
 
 permissions:
   contents: write # push the live-state branch
+  actions: write # self-chain: dispatch the next session
 
 jobs:
   daemon:
@@ -102,7 +107,28 @@ jobs:
         run: |
           # --exit-when-done: stop after the 20:05 ET report (and immediately on
           # market holidays) so evening/holiday sessions don't burn minutes.
+          echo "SESSION_START=$(date +%s)" >> "$GITHUB_ENV"
           python run_live.py run --config config/live.yaml --max-runtime "$MAX_RUNTIME" --exit-when-done
+
+      # Before log sealing so the handoff gap stays short. Only after a clean
+      # exit (exit 0 = held the lease); lease refusals / crashes never chain.
+      - name: Chain next session (cron fallback)
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! python run_live.py chain-due --config config/live.yaml --started "$SESSION_START"; then
+            exit 0
+          fi
+          others=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow live_daemon.yaml --limit 20 \
+            --json databaseId,status \
+            --jq "[.[] | select(.status != \"completed\" and .databaseId != ${GITHUB_RUN_ID})] | length")
+          if [ "${others:-0}" -gt 0 ]; then
+            echo "another session is already queued/running; not chaining"
+            exit 0
+          fi
+          gh workflow run live_daemon.yaml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f max_runtime=5h45m
+          echo "dispatched next session"
 
       # Artifacts of a public repo are downloadable by anyone: ship the full
       # JSON logs ONLY encrypted (seal-logs refuses without the key; then

@@ -425,10 +425,13 @@ def test_m7_order_history_is_paginated():
 
 
 # ------------------------------------------------------------------ M8
-def test_m8_manual_dispatch_has_separate_concurrency_group():
+def test_m8_all_sessions_share_one_non_cancelling_group():
+    # superseded M8: with self-chaining, scheduled, chained and manual runs share
+    # ONE group so a cron run and a chained run never both wait for the lease
     wf = Path(__file__).resolve().parents[2] / ".github/workflows/live_daemon.yaml"
     text = wf.read_text(encoding="utf-8")
-    assert "workflow_dispatch' && 'live-daemon-manual'" in text
+    assert "group: live-daemon\n" in text
+    assert "live-daemon-manual" not in text
     assert "cancel-in-progress: false" in text
     watchdog = wf.with_name("live_watchdog.yaml").read_text(encoding="utf-8")
     assert "control_watchdog.py" in watchdog

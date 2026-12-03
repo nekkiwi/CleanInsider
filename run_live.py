@@ -470,6 +470,19 @@ def cmd_decrypt(cfg: LiveConfig, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_chain_due(cfg: LiveConfig, args: argparse.Namespace) -> int:
+    """Exit 0 if this session should dispatch its successor, 10 otherwise."""
+    from datetime import datetime, timezone
+
+    from src.live.chain import chain_due
+
+    now = datetime.now(timezone.utc)
+    started = datetime.fromtimestamp(args.started, tz=timezone.utc)
+    due, reason = chain_due(now, started, MarketCalendar(), cfg.schedule.daily_report)
+    print(f"chain: {'dispatch' if due else 'skip'} ({reason})")
+    return 0 if due else 10
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="run_live.py",
@@ -529,8 +542,15 @@ def build_parser() -> argparse.ArgumentParser:
     dc = sub.add_parser("decrypt", help="decrypt a sealed state snapshot / log bundle")
     dc.add_argument("--in", dest="src", required=True)
     dc.add_argument("--out", dest="dst", required=True)
+    ch = sub.add_parser(
+        "chain-due",
+        help="exit 0 if this Actions session should dispatch its successor",
+    )
+    ch.add_argument(
+        "--started", type=int, required=True, help="session start, unix epoch s"
+    )
     # allow --config after the subcommand too
-    for sp in (r, st, k, rp, f, pr, ab, gk, sl, dc):
+    for sp in (r, st, k, rp, f, pr, ab, gk, sl, dc, ch):
         sp.add_argument("--config", default=argparse.SUPPRESS)
     return p
 
@@ -562,6 +582,7 @@ def main(argv: list[str] | None = None) -> int:
         "gen-state-key": cmd_gen_state_key,
         "seal-logs": cmd_seal_logs,
         "decrypt": cmd_decrypt,
+        "chain-due": cmd_chain_due,
     }
     return handlers[args.cmd](cfg, args)
 

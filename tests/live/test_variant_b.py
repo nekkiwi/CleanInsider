@@ -587,11 +587,27 @@ def _run_step(wf: dict) -> dict:
 def test_workflows_parse_with_distinct_groups_configs_and_secrets():
     a, b = _wf("live_daemon.yaml"), _wf("live_daemon_b.yaml")
     ga, gb = a["concurrency"]["group"], b["concurrency"]["group"]
-    assert "'live-daemon'" in ga and "'live-daemon-manual'" in ga
-    assert "'live-daemon-b'" in gb and "'live-daemon-b-manual'" in gb
-    assert "'live-daemon'" not in gb and "'live-daemon-manual'" not in gb
+    assert ga == "live-daemon" and gb == "live-daemon-b"
     assert a["concurrency"]["cancel-in-progress"] is False
     assert b["concurrency"]["cancel-in-progress"] is False
+    # self-chaining: each workflow dispatches only ITSELF, after a clean exit
+    for wf, own, cfg in (
+        (a, "live_daemon.yaml", "config/live.yaml"),
+        (b, "live_daemon_b.yaml", "config/live_b.yaml"),
+    ):
+        assert wf["permissions"]["actions"] == "write"
+        steps = wf["jobs"]["daemon"]["steps"]
+        chain = next(s for s in steps if "chain-due" in s.get("run", ""))
+        assert chain["if"] == "success()"
+        assert f"gh workflow run {own} " in chain["run"]
+        assert f"--workflow {own} " in chain["run"]
+        assert f"--config {cfg} " in chain["run"]
+        other = (
+            "live_daemon_b.yaml" if own == "live_daemon.yaml" else "live_daemon.yaml"
+        )
+        assert other not in chain["run"]
+        order = [s.get("name", "") for s in steps]
+        assert order.index(chain["name"]) == order.index(_run_step(wf)["name"]) + 1
     # same schedule (PyYAML parses the `on` key as True)
     assert a[True]["schedule"] == b[True]["schedule"]
     ra, rb = _run_step(a), _run_step(b)
