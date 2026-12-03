@@ -1,0 +1,44 @@
+# Keep the build context small and secret-free. The image only needs:
+# src/, run_live.py, config/, scripts/healthcheck.py, requirements-live.txt.
+
+# Secrets -- never bake into an image
+.env
+.env.*
+service_account.json
+*.pem
+*.key
+
+# VCS / tooling
+.git
+.gitignore
+.gitattributes
+.github
+.venv
+venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.claude
+*.zip
+
+# Data, models, artifacts, runtime state
+data/
+deploy/
+results/
+logs/
+state/
+docs/
+tests/
+*.parquet
+*.pkl
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Container files themselves
+Dockerfile
+docker-compose.yml
+.dockerignore
