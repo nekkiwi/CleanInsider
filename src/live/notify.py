@@ -43,18 +43,21 @@ _REDACTED = "***"
 
 
 class Severity(str, Enum):
+    LOW = "low"
     INFO = "info"
     WARNING = "warning"
     CRITICAL = "critical"
 
 
 NTFY_PRIORITY: dict[Severity, int] = {
+    Severity.LOW: 2,
     Severity.INFO: 3,
     Severity.WARNING: 4,
     Severity.CRITICAL: 5,
 }
 
 _SEVERITY_PREFIX: dict[Severity, str] = {
+    Severity.LOW: "[LOW]",
     Severity.INFO: "[INFO]",
     Severity.WARNING: "[WARNING]",
     Severity.CRITICAL: "[CRITICAL]",
@@ -281,7 +284,7 @@ class TelegramNotifier:
                 "chat_id": self.chat_id,
                 "text": self.format_text(alert),
                 "disable_web_page_preview": True,
-                "disable_notification": alert.severity is Severity.INFO,
+                "disable_notification": alert.severity in (Severity.LOW, Severity.INFO),
             },
             secrets=(self._bot_token,),
             channel="telegram",
@@ -514,7 +517,7 @@ def alert_daily_summary(lines: Sequence[str], day: str | None = None) -> Alert:
     return Alert(
         title=title,
         body="\n".join(lines) if lines else "(no activity)",
-        severity=Severity.INFO,
+        severity=Severity.LOW,
         tags=("summary", "bar_chart"),
     )
 
