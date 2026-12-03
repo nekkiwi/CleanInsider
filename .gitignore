@@ -122,3 +122,6 @@ dmypy.json
 
 # Crash dumps / scratch
 *.stackdump
+# Live daemon runtime state + logs (v2)
+/state/
+/logs/

@@ -1,0 +1,76 @@
+# CleanInsider v2 live daemon configuration.
+# Schema + defaults: src/live/config.py (unknown keys are rejected).
+# Secrets NEVER go here: ALPACA_API_KEY / ALPACA_SECRET_KEY / NTFY_TOPIC come from env/.env.
+# Live trading needs BOTH `paper: false` AND env LIVE_TRADING_CONFIRMED=yes.
+
+paper: true
+
+sec:
+  # SEC requires "<AppName> <contact email>". Override with env SEC_USER_AGENT.
+  user_agent: "CleanInsiderBot admin@example.com"
+  poll_interval_s: 15
+  max_requests_per_s: 8
+
+strategy:
+  universe:
+    min_price: 10.0                    # last daily close before today
+    min_median_dollar_volume: 5000000  # median close*volume, bars before today
+    adv_lookback_days: 20
+  roles: [CEO, CFO]                    # filer must hold one (empty list = any)
+  cluster_window_days: 30
+  min_cluster_insiders: 2              # distinct insiders incl. this one; 1 = off
+  min_transaction_value: 0
+  exclude_10b5_1: true
+  entry_mode: immediate                # immediate | next_open
+  allow_extended_hours: false          # immediate entries in pre/post market
+  max_entry_delay_minutes: 30
+  hold_days: 5                         # trading days; exit near close
+  take_profit: 0.05                    # null disables TP
+  stop_loss: -0.05                     # null disables SL
+  cooldown_days: 5                     # trading days per issuer
+
+risk:
+  per_name_pct: 0.05
+  max_positions: 10
+  max_gross_exposure: 1.0
+  daily_loss_limit_pct: 0.03
+  max_drawdown_pct: 0.15               # persisted kill switch
+  max_orders_per_day: 10
+  flatten_on_kill: false
+  circuit_breaker_errors: 5
+  circuit_breaker_window_s: 300
+  circuit_breaker_cooldown_s: 900
+
+execution:
+  exit_protection: oco_after_fill      # oco_after_fill | bracket | none
+  limit_buffer_bps: 20                 # marketable limit = ask (or fallback) + buffer
+  max_buffer_bps: 50                   # hard cap, never widened
+  max_spread_pct: 0.02
+  max_quote_age_s: 30                  # IEX quote freshness
+  max_trade_age_s: 120                 # fallback: last IEX trade
+  max_bar_age_s: 180                   # fallback: latest IEX minute bar
+  quote_wait_s: 120                    # give up if no usable price by then
+  cancel_unfilled_after_min: 10
+  exit_minutes_before_close: 10        # calendar-aware (13:00 half days)
+  reconcile_interval_min: 5
+  order_sync_interval_s: 15
+  orphan_lookback_days: 45
+
+schedule:
+  poll_start: "06:00"                  # America/New_York
+  poll_end: "20:00"
+  daily_report: "20:05"
+  idle_sleep_s: 30
+
+storage:
+  db_path: state/live.db
+  log_dir: logs/live
+
+state_sync:
+  backend: none                        # none (VPS/local) | git (GitHub Actions; env STATE_SYNC_BACKEND)
+  git_branch: live-state
+  git_remote: origin
+  repo_dir: .
+  push_interval_min: 10
+  lease_ttl_s: 180
+  lease_wait_s: 900
