@@ -536,7 +536,7 @@ def test_ab_significant_at_first_look(tmp_path):
     sa, sb = _stores(tmp_path, diffs)
     rep = ab_report(sa, sb)
     assert [lk.n for lk in rep.looks] == [100]
-    assert rep.looks[0].critical_t == AB_LOOKS[0][1] == 2.797
+    assert rep.looks[0].critical_t == AB_LOOKS[0][1] == 3.183
     assert rep.looks[0].significant and rep.decision.startswith(
         "B better than A at N=100"
     )

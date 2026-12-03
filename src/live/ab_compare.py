@@ -7,10 +7,15 @@ values the pre-registration tracker caches in kv ``prereg:trade:<coid>``).
 Exits differ (B +-4%, A +-5%), so one filing can be held for different
 durations by the two variants; that is part of what is being compared.
 
-Primary metric: mean paired difference. Two-sided test at overall alpha 0.05
-with two pre-registered looks at N = 100 and N = 200 complete pairs (pairs
-ordered by the LATER of the two exit times), O'Brien-Fleming boundaries
-|t| >= 2.797 at N = 100 and |t| >= 1.977 at N = 200.
+Primary metric: mean paired difference. Two-sided test, two pre-registered
+looks at N = 100 and N = 200 complete pairs (pairs ordered by the LATER of the
+two exit times), O'Brien-Fleming boundaries. Amended 2026-12-03 (before any
+B/C data): B-A and C-A form one family at alpha 0.05, Bonferroni alpha 0.025
+per comparison -> |t| >= 3.183 at N = 100 and |t| >= 2.251 at N = 200.
+
+Since the amendment variant B is primarily evaluated as a SHADOW on A's fills
+(src/live/shadow.py, ``run_live.py shadow-report``), which reuses
+``paired_decision``; this two-store mode remains for the dormant live-B path.
 
 Offline: uses cached per-trade records only; a closed trade whose record is
 not cached yet (the daemon writes it with the daily report) counts as
@@ -30,9 +35,11 @@ from src.live.prereg import KV_TRADE
 from src.live.store import Store
 
 #: (N complete pairs, two-sided critical |t|) -- O'Brien-Fleming, 2 equal looks,
-#: overall two-sided alpha 0.05
-AB_LOOKS: tuple[tuple[int, float], ...] = ((100, 2.797), (200, 1.977))
-AB_ALPHA = 0.05
+#: two-sided alpha 0.025 per comparison (exact 3.1826 / 2.2505, rounded up);
+#: family B-A + C-A at alpha 0.05 (Bonferroni). docs/PREREGISTRATION_B.md / _C.md
+AB_LOOKS: tuple[tuple[int, float], ...] = ((100, 3.183), (200, 2.251))
+AB_ALPHA = 0.025
+FAMILY_ALPHA = 0.05
 
 
 @dataclass(frozen=True)
@@ -132,6 +139,29 @@ class LookResult:
     significant: bool
 
 
+def paired_decision(
+    diffs: list[float], label: str, looks: tuple[tuple[int, float], ...] = AB_LOOKS
+) -> tuple[list[LookResult], Optional[int], str]:
+    """Pre-registered group-sequential paired test on ``diffs`` (variant minus
+    A, fractions, in completion order): (looks evaluated, next look, decision)."""
+    bps = lambda v: None if v is None else v * 1e4  # noqa: E731
+    out: list[LookResult] = []
+    for n, crit in looks:
+        if len(diffs) < n:
+            return out, n, "continue"
+        lm, lsd, lt = _mean_sd_t(diffs[:n])
+        sig = lt is not None and abs(lt) >= crit
+        out.append(LookResult(n, crit, bps(lm), bps(lsd), lt, two_sided_p(lt), sig))
+        if sig:
+            return (
+                out,
+                None,
+                f"{label} {'better' if (lm or 0) > 0 else 'worse'} than A at N={n} "
+                f"(two-sided, alpha {AB_ALPHA} per comparison, family {FAMILY_ALPHA})",
+            )
+    return out, None, f"no significant difference at N={looks[-1][0]} (final look)"
+
+
 @dataclass
 class ABReport:
     n_a_closed: int
@@ -186,24 +216,7 @@ def ab_report(store_a: Store, store_b: Store) -> ABReport:
     ma, _, _ = _mean_sd_t([p.a_excess for p in pairs])
     mb, _, _ = _mean_sd_t([p.b_excess for p in pairs])
     bps = lambda v: None if v is None else v * 1e4  # noqa: E731
-    looks: list[LookResult] = []
-    decision, next_look = "continue", None
-    for n, crit in AB_LOOKS:
-        if len(diffs) < n:
-            next_look = n
-            break
-        lm, lsd, lt = _mean_sd_t(diffs[:n])
-        sig = lt is not None and abs(lt) >= crit
-        looks.append(LookResult(n, crit, bps(lm), bps(lsd), lt, two_sided_p(lt), sig))
-        if sig:
-            decision = (
-                f"B {'better' if (lm or 0) > 0 else 'worse'} than A at N={n} "
-                f"(two-sided, overall alpha {AB_ALPHA})"
-            )
-            next_look = None
-            break
-    else:
-        decision = "no significant difference at N=200 (final look)"
+    looks, next_look, decision = paired_decision(diffs, "B")
     return ABReport(
         n_a_closed=len(a) + pend_a,
         n_b_closed=len(b) + pend_b,
@@ -231,5 +244,6 @@ __all__ = [
     "ab_report",
     "closed_trades",
     "pair_trades",
+    "paired_decision",
     "two_sided_p",
 ]

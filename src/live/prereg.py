@@ -59,6 +59,16 @@ SEQUENTIAL_LOOKS_B: tuple[tuple[int, float], ...] = (
     (160, 3.0),
     (200, 6.0),
 )
+#: variant C (TP +4% / SL -3%, shadow only), docs/PREREGISTRATION_C.md: same
+#: derivation with C's IS SD under the shadow evaluator's conventions,
+#: 35 - 1.2816 * 295 / sqrt(N), rounded
+SEQUENTIAL_LOOKS_C: tuple[tuple[int, float], ...] = (
+    (40, -25.0),
+    (80, -7.0),
+    (120, 1.0),
+    (160, 5.0),
+    (200, 8.0),
+)
 
 
 @dataclass(frozen=True)
@@ -75,6 +85,8 @@ class PreregSpec:
 PREREG_SPECS: dict[str, PreregSpec] = {
     "A": PreregSpec("A", "docs/PREREGISTRATION.md", SEQUENTIAL_LOOKS, 0.05, -0.05),
     "B": PreregSpec("B", "docs/PREREGISTRATION_B.md", SEQUENTIAL_LOOKS_B, 0.04, -0.04),
+    # evaluated only as a shadow on A's fills (src/live/shadow.py)
+    "C": PreregSpec("C", "docs/PREREGISTRATION_C.md", SEQUENTIAL_LOOKS_C, 0.04, -0.03),
 }
 
 
@@ -148,6 +160,33 @@ def excess_return(
     entry: float, exit_: float, spy_entry: float, spy_exit: float
 ) -> float:
     return (exit_ / entry - 1.0) - (spy_exit / spy_entry - 1.0)
+
+
+def trade_excess(
+    minute_bars: "MinuteBarsFn",
+    entry_time: datetime,
+    entry: float,
+    exit_time: datetime,
+    exit_: float,
+) -> Optional[tuple[float, float, float]]:
+    """``(spy_entry, spy_exit, net excess)`` of one trade, exactly as the
+    tracker scores it: SPY at each fill time = price of the SPY 1-min bar
+    containing it, fetched from [floor - 5 min, floor + 1 min). None if SPY
+    data is missing. Shared by the shadow evaluator (src/live/shadow.py)."""
+    e_bars = minute_bars(
+        SPY,
+        floor_minute(entry_time) - timedelta(minutes=5),
+        floor_minute(entry_time) + timedelta(minutes=1),
+    )
+    x_bars = minute_bars(
+        SPY,
+        floor_minute(exit_time) - timedelta(minutes=5),
+        floor_minute(exit_time) + timedelta(minutes=1),
+    )
+    se, sx = price_at(e_bars, entry_time), price_at(x_bars, exit_time)
+    if se is None or sx is None:
+        return None
+    return se, sx, excess_return(entry, exit_, se, sx)
 
 
 def shortfall_bps(fill: float, benchmark: float) -> float:
@@ -316,19 +355,10 @@ class PreregTracker:
         if now - pos.exit_time < DATA_DELAY:
             return None
         a, b = pos.entry_time, pos.exit_time
-        e_bars = self.minute_bars(
-            SPY,
-            floor_minute(a) - timedelta(minutes=5),
-            floor_minute(a) + timedelta(minutes=1),
-        )
-        x_bars = self.minute_bars(
-            SPY,
-            floor_minute(b) - timedelta(minutes=5),
-            floor_minute(b) + timedelta(minutes=1),
-        )
-        se, sx = price_at(e_bars, a), price_at(x_bars, b)
-        if se is None or sx is None:
+        scored = trade_excess(self.minute_bars, a, pos.entry_price, b, pos.exit_price)
+        if scored is None:
             return None
+        se, sx, excess = scored
         rec = {
             "symbol": pos.symbol,
             "entry_time": a.isoformat(),
@@ -338,7 +368,7 @@ class PreregTracker:
             "spy_entry": se,
             "spy_exit": sx,
             "raw": pos.exit_price / pos.entry_price - 1.0,
-            "excess": excess_return(pos.entry_price, pos.exit_price, se, sx),
+            "excess": excess,
             "reason": pos.exit_reason,
         }
         self.store.kv_set(key, json.dumps(rec))
