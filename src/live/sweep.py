@@ -359,9 +359,10 @@ class CashSweeper:
         try:
             if self._sync(now):
                 return None
-            account = self.broker.get_account()
-            positions = self.broker.list_positions()
+            # orders BEFORE account: a fill in between then understates cash
             open_orders = self.broker.list_open_orders()
+            positions = self.broker.list_positions()
+            account = self.broker.get_account()
             self.risk.record_api_success()
         except BrokerError as e:
             self.risk.record_api_error(f"sweep: {e}", e)

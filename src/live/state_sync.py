@@ -321,6 +321,7 @@ class GitBranchStateSync:
                 "state encryption is required but no STATE_ENCRYPTION_KEY is set"
             )
         self.cipher = cipher
+        self.require_encryption = require_encryption
         self.repo_dir = Path(repo_dir)
         self.db_path = Path(db_path)
         self.branch = branch
@@ -373,6 +374,13 @@ class GitBranchStateSync:
     def _open(self, blob: bytes) -> bytes:
         """Decrypt an encrypted snapshot; pass a legacy plaintext one through."""
         if not is_encrypted(blob):
+            if self.require_encryption:
+                # a plaintext snapshot on a public branch is a downgrade path
+                # for anyone who can push; never trust it
+                raise StateSyncError(
+                    f"{self.branch}:{self.file_name} is NOT encrypted but "
+                    "encryption is required; refusing to start"
+                )
             if self.cipher is not None and blob.startswith(SQLITE_MAGIC):
                 log.warning(
                     "state snapshot on %s is PLAINTEXT; restoring it once, the "

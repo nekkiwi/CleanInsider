@@ -473,14 +473,36 @@ _REDACTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     # equity: 100,000.00 / "buying_power":"1234.5" / qty 37 / P&L -12.30
     (
         re.compile(
-            r"(?i)\b(equity|last_equity|cash|buying[ _]power|notional|"
+            r"(?i)(?<![A-Za-z])(equity|last_equity|cash|buying[ _]power|notional|"
             r"high[- _]water|p&l|pnl|qty|quantity|filled_qty|existing_qty|"
             r"held_for_orders|cost[ _]basis|market[ _]value|portfolio[ _]value|"
-            r"shares|yield accrued)(\W{0,4})(" + _NUM + r")" + _NOT_PCT
+            r"available|requested|balance|shares|yield accrued)"
+            r"(\W{0,4}|\s+of\s+)(" + _NUM + r")" + _NOT_PCT
         ),
         r"\1\2" + AMOUNT_REDACTED,
     ),
+    # any numeric value inside a JSON-ish broker error body: "key":"123.4"
+    # (error code / HTTP status stay readable)
+    (
+        re.compile(r'("(?!code"|status")[A-Za-z_]+"\s*:\s*"?)' + _NUM + _NOT_PCT),
+        r"\1" + AMOUNT_REDACTED,
+    ),
 )
+
+# error alerts can embed raw broker bodies: keep only "<type>: <what>: HTTP <code>"
+_ERROR_TAGS = frozenset({"error", "circuit_breaker"})
+_HTTP_CODE = re.compile(r"HTTP \d{3}")
+
+
+def trim_error_detail(text: str) -> str:
+    """Cut an error message after its HTTP status (or after 200 chars); the
+    full detail stays in the encrypted file log."""
+    m = _HTTP_CODE.search(text)
+    if m:
+        return text[: m.end()] + " (details in encrypted log)"
+    if len(text) <= 200:
+        return text
+    return text[:200] + "... (details in encrypted log)"
 
 
 def redact_amounts(text: str) -> str:
@@ -499,11 +521,14 @@ class RedactingNotifier:
         self.inner = inner
 
     def send(self, alert: Alert) -> None:
+        body = alert.body
+        if _ERROR_TAGS.intersection(alert.tags):
+            body = trim_error_detail(body)
         self.inner.send(
             replace(
                 alert,
                 title=redact_amounts(alert.title),
-                body=redact_amounts(alert.body),
+                body=redact_amounts(body),
             )
         )
 

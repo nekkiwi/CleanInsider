@@ -202,11 +202,11 @@ class ExecutionEngine:
                 continue  # per-signal exponential backoff
             if view is None:
                 try:
-                    view = BrokerView(
-                        self.broker.get_account(),
-                        self.broker.list_positions(),
-                        self.broker.list_open_orders(),
-                    )
+                    # orders BEFORE account: a fill in between then
+                    # understates cash instead of overstating it
+                    orders = self.broker.list_open_orders()
+                    positions = self.broker.list_positions()
+                    view = BrokerView(self.broker.get_account(), positions, orders)
                     self.risk.record_api_success()
                 except BrokerError as e:
                     self.risk.record_api_error(f"pre-entry reads: {e}", e)

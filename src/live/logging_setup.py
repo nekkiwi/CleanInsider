@@ -175,6 +175,11 @@ def setup_logging(
             root.addHandler(ch)
         # Python's last-resort handler would print unformatted records
         logging.lastResort = None
+        # Handler.handleError prints raw record args (account values) to stderr
+        # on any formatting/IO error -- suppress it on a public console
+        logging.raiseExceptions = False
+        # route warnings.warn() through the filtered handlers, not raw stderr
+        logging.captureWarnings(True)
     elif console:
         ch = logging.StreamHandler()
         ch.setFormatter(JsonFormatter())

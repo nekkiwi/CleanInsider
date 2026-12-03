@@ -232,6 +232,20 @@ class LiveConfig(_Strict):
     state_sync: StateSyncConfig = StateSyncConfig()
     alerts: AlertsConfig = AlertsConfig()
 
+    @model_validator(mode="after")
+    def _sweep_buffer_covers_one_entry(self) -> "LiveConfig":
+        # the never-negative-cash margin relies on the buffer covering at least
+        # one full strategy slot (an entry that fills between two reads)
+        if (
+            self.cash_sweep.enabled
+            and self.cash_sweep.cash_buffer_pct < self.risk.per_name_pct
+        ):
+            raise ValueError(
+                "cash_sweep.cash_buffer_pct must be >= risk.per_name_pct "
+                f"({self.cash_sweep.cash_buffer_pct} < {self.risk.per_name_pct})"
+            )
+        return self
+
     @property
     def sweep_symbols(self) -> frozenset[str]:
         """Symbols that are cash, not strategy positions (empty if disabled):
