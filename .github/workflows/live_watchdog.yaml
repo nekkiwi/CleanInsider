@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read # fetch the live-control branch only
+  contents: read # fetch the live-control(-b) / live-state(-b) branches only
 
 jobs:
   watchdog:
@@ -62,3 +62,17 @@ jobs:
           STATE_SYNC_BACKEND: git
           PAPER_MODE: 'true'
         run: python scripts/control_watchdog.py --config config/live.yaml --alert --check-state
+
+      # Variant B (live_daemon_b.yaml): its own lease on `live-control-b` and
+      # snapshot on `live-state-b`. Runs even if the A check failed; skipped
+      # until the repository variable LIVE_B_ENABLED is 'true'.
+      - name: Check lease coverage (variant B)
+        if: always() && vars.LIVE_B_ENABLED == 'true'
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          NTFY_SERVER: ${{ secrets.NTFY_SERVER }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY_B || secrets.STATE_ENCRYPTION_KEY }}
+          STATE_SYNC_BACKEND: git
+          PAPER_MODE: 'true'
+        run: python scripts/control_watchdog.py --config config/live_b.yaml --alert --check-state

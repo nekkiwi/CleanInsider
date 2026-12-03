@@ -64,6 +64,60 @@ research filings 2025–2026 through the live signal code (identical with
 `--basis vwap`); `pytest tests/live/test_source_parity.py` re-checks 150 SEC Form 4
 documents against the OpenInsider research rows offline.
 
+## Variant B (TP/SL ±4 %, side-by-side A/B test)
+
+`config/live_b.yaml` implements `docs/PREREGISTRATION_B.md`: variant A's spec with
+**one** change, take-profit +4 % / stop-loss −4 %. B is a fully separate instance
+(`tests/live/test_variant_b.py` pins the isolation and that nothing else differs):
+
+| | Variant A | Variant B |
+|---|---|---|
+| Config | `config/live.yaml` (`variant: A`) | `config/live_b.yaml` (`variant: B`) |
+| Alpaca paper account / keys | `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` | **own account**: `ALPACA_API_KEY_B` / `ALPACA_SECRET_KEY_B` |
+| State / control branch | `live-state` / `live-control` | `live-state-b` / `live-control-b` |
+| Local DB / logs | `state/live.db` / `logs/live` | `state/b/live.db` / `logs/live_b` |
+| Client order ids | `ci2-…` | `ci2b-…` (reconcile adopts only its own prefix) |
+| Alerts | titles start with `[A]` | titles start with `[B]` |
+| EDGAR polling | ≤ 4 req/s, slots at :00/:15/… | ≤ 4 req/s, slots offset 7 s |
+| Workflow | `live_daemon.yaml` (unchanged) | `live_daemon_b.yaml` (gated by variable `LIVE_B_ENABLED`) |
+| Pre-registration | `docs/PREREGISTRATION.md` | `docs/PREREGISTRATION_B.md` (stops −30/−11/−2/+3/+6 bps) |
+
+**Startup safety (B only).** B reads its keys ONLY from the `*_B` names (no
+fallback to A's). It refuses to start — exit 5 and a CRITICAL `[B] Variant B NOT
+started` alert, before taking the lease or touching state — if its keys are
+missing, equal A's keys, or open the same Alpaca account as A's keys (account id
+compared via read-only `GET /v2/account`; an unreadable id also refuses). A's keys
+are passed to B's job only for that check. Variant A has no such check (unchanged).
+
+**Secrets / variables to add (Settings → Secrets and variables → Actions):**
+
+- secret `ALPACA_API_KEY_B`, secret `ALPACA_SECRET_KEY_B` — keys of a SECOND Alpaca
+  paper account (Alpaca dashboard → create another paper account → API keys);
+- optional secret `STATE_ENCRYPTION_KEY_B` (`python run_live.py gen-state-key`; keep a
+  copy in the password manager). If unset, B seals `live-state-b` with the shared
+  `STATE_ENCRYPTION_KEY` — acceptable (separate branch, same owner), but a separate key
+  limits the blast radius of a leaked key. Never change it once B has pushed state;
+- repository **variable** `LIVE_B_ENABLED` = `true` to switch on B's daemon sessions
+  and B's watchdog step (unset = B fully dormant, A unaffected).
+
+`ntfy`/`SEC_USER_AGENT` secrets are shared. Locally, add the `*_B` keys to `.env` and
+run `python run_live.py --config config/live_b.yaml run` (every CLI command accepts
+`--config config/live_b.yaml`; e.g. `status`, `prereg-report`, `reset-kill-switch`).
+
+**A-vs-B report.** Decrypt both snapshots with their keys, then:
+
+```bash
+git fetch origin live-state live-state-b
+git show origin/live-state:live.db   > a.db.enc && python run_live.py decrypt --in a.db.enc --out a.plain.db
+git show origin/live-state-b:live.db > b.db.enc && STATE_ENCRYPTION_KEY=<B key> python run_live.py decrypt --in b.db.enc --out b.plain.db
+python run_live.py ab-report --a-db a.plain.db --b-db b.plain.db [--json]
+```
+
+It pairs closed trades on the same accession and prints the pre-registered paired
+test (mean B − A net excess; O'Brien–Fleming looks at N = 100 / 200 pairs). It is
+offline and uses the per-trade records each daemon caches with its daily report.
+Each daily summary contains a `variant:` line about its own instance only.
+
 ## Cash sweep (T-bill ETF, optional)
 
 `cash_sweep.enabled: true` parks idle cash in a T-bill ETF (`SGOV`, fallback `BIL`).
