@@ -207,6 +207,17 @@ class StateSyncConfig(_Strict):
     push_interval_min: float = Field(10.0, gt=0)
     lease_ttl_s: float = Field(180.0, ge=30)
     lease_wait_s: float = Field(900.0, ge=0)
+    # The GitHub repo is PUBLIC: the git backend seals the snapshot with
+    # STATE_ENCRYPTION_KEY and refuses to run without it. Set false ONLY for a
+    # private remote.
+    require_encryption: bool = True
+
+
+class AlertsConfig(_Strict):
+    # ntfy topics are readable by anyone who knows the name: strip dollar
+    # equity / cash / P&L / quantities from alerts (percentages, returns,
+    # counts and symbols stay).
+    redact_amounts: bool = True
 
 
 class LiveConfig(_Strict):
@@ -219,6 +230,7 @@ class LiveConfig(_Strict):
     schedule: ScheduleConfig = ScheduleConfig()
     storage: StorageConfig = StorageConfig()
     state_sync: StateSyncConfig = StateSyncConfig()
+    alerts: AlertsConfig = AlertsConfig()
 
     @property
     def sweep_symbols(self) -> frozenset[str]:

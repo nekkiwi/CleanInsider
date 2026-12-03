@@ -18,6 +18,7 @@ pandas==2.3.1
 numpy==2.3.2
 python-dotenv==1.2.1
 tzdata==2025.2
+cryptography==51.0.0   # AES-GCM sealing of live-state / logs (public repo)
 
 # --- exchange_calendars transitive deps (pinned for reproducibility) -------
 pyluach==2.3.0

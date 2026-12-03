@@ -96,3 +96,9 @@ state_sync:
   push_interval_min: 10
   lease_ttl_s: 180
   lease_wait_s: 900
+  # PUBLIC repo: git backend seals live.db with env STATE_ENCRYPTION_KEY
+  # (`python run_live.py gen-state-key`) and refuses to start without it.
+  require_encryption: true
+
+alerts:
+  redact_amounts: true                 # ntfy: no dollar equity/cash/P&L/quantities

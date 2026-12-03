@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from src.live.config import StateSyncConfig  # noqa: E402
+from src.live.state_crypto import generate_key  # noqa: E402
 from src.live.state_sync import (  # noqa: E402
     BOT_EMAIL,
     GitBranchStateSync,
@@ -530,12 +531,15 @@ def test_make_state_sync(tmp_path):
     cfg = StateSyncConfig(
         backend="git", git_branch="b", git_remote="r", repo_dir=tmp_path
     )
-    s = make_state_sync(cfg, db, env={})
+    key = {"STATE_ENCRYPTION_KEY": generate_key()}
+    s = make_state_sync(cfg, db, env=key)
     assert isinstance(s, GitBranchStateSync)
     assert (s.branch, s.remote, s.repo_dir, s.db_path) == ("b", "r", tmp_path, db)
     # env override (used by the GitHub Actions workflow)
     assert isinstance(
-        make_state_sync(StateSyncConfig(), db, env={"STATE_SYNC_BACKEND": "git"}),
+        make_state_sync(
+            StateSyncConfig(), db, env={"STATE_SYNC_BACKEND": "git", **key}
+        ),
         GitBranchStateSync,
     )
     assert isinstance(

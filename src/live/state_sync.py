@@ -25,6 +25,16 @@ Error contract for the git backend (state loss is NOT a warning any more):
   store that would later be pushed over the real one.
 * :meth:`GitBranchStateSync.push` refuses to run before a successful ``pull``
   and raises :class:`StateSyncConflict` when another writer owns the branch.
+
+Encryption (the repo is PUBLIC): with a :class:`~src.live.state_crypto.StateCipher`
+the snapshot is sealed with AES-256-GCM before it is committed and opened on
+pull. :func:`make_state_sync` requires ``STATE_ENCRYPTION_KEY`` for the git
+backend unless ``state_sync.require_encryption`` is false (private remotes
+only): a missing key raises :class:`StateSyncKeyMissing` before anything is
+pulled or pushed. An encrypted snapshot that cannot be decrypted (wrong key,
+tampering) or an encrypted snapshot with no key configured raises
+:class:`StateSyncError` -- never "start fresh". A legacy PLAINTEXT snapshot is
+still restored (one-time migration); the next push replaces it encrypted.
 """
 
 from __future__ import annotations
@@ -39,6 +49,13 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Mapping, Optional, Protocol, Sequence
+
+from src.live.state_crypto import (
+    StateCipher,
+    StateCryptoError,
+    cipher_from_env,
+    is_encrypted,
+)
 
 if TYPE_CHECKING:  # pragma: no cover
     from src.live.config import StateSyncConfig
@@ -69,6 +86,10 @@ class StateSyncError(RuntimeError):
 
 class StateSyncConflict(StateSyncError):
     """Another writer moved the state branch since our pull; nothing was written."""
+
+
+class StateSyncKeyMissing(StateSyncError):
+    """Git backend without ``STATE_ENCRYPTION_KEY`` while encryption is required."""
 
 
 class StateSync(Protocol):
@@ -290,9 +311,16 @@ class GitBranchStateSync:
         push_attempts: int = 3,
         backoff_s: float = 2.0,
         sleep: Callable[[float], None] = time.sleep,
+        cipher: Optional[StateCipher] = None,
+        require_encryption: bool = False,
     ) -> None:
         if "/" in file_name or "\\" in file_name or not file_name:
             raise ValueError("file_name must be a plain file name")
+        if require_encryption and cipher is None:
+            raise StateSyncKeyMissing(
+                "state encryption is required but no STATE_ENCRYPTION_KEY is set"
+            )
+        self.cipher = cipher
         self.repo_dir = Path(repo_dir)
         self.db_path = Path(db_path)
         self.branch = branch
@@ -325,7 +353,7 @@ class GitBranchStateSync:
             self._pulled = True
             return False
 
-        data = git.read_blob(sha, self.file_name)
+        data = self._open(git.read_blob(sha, self.file_name))
         if not data.startswith(SQLITE_MAGIC):
             raise StateSyncError(
                 f"{self.branch}:{self.file_name} is not a SQLite database; refusing to restore"
@@ -341,6 +369,29 @@ class GitBranchStateSync:
             len(data),
         )
         return True
+
+    def _open(self, blob: bytes) -> bytes:
+        """Decrypt an encrypted snapshot; pass a legacy plaintext one through."""
+        if not is_encrypted(blob):
+            if self.cipher is not None and blob.startswith(SQLITE_MAGIC):
+                log.warning(
+                    "state snapshot on %s is PLAINTEXT; restoring it once, the "
+                    "next push replaces it encrypted",
+                    self.branch,
+                )
+            return blob
+        if self.cipher is None:
+            raise StateSyncError(
+                f"{self.branch}:{self.file_name} is encrypted but no "
+                "STATE_ENCRYPTION_KEY is configured; refusing to start fresh"
+            )
+        try:
+            return self.cipher.decrypt(blob)
+        except StateCryptoError as e:
+            raise StateSyncError(
+                f"cannot decrypt {self.branch}:{self.file_name}: {e}; refusing to "
+                "start fresh"
+            ) from None
 
     def _install(self, data: bytes) -> None:
         """Atomically replace db_path; keep one backup of any existing local DB."""
@@ -375,18 +426,26 @@ class GitBranchStateSync:
                 store.backup_to(snap)
             except Exception as e:  # sqlite3.Error, OSError
                 raise StateSyncError(f"snapshot failed: {e}") from e
+            payload: Path = snap
+            if self.cipher is not None:
+                payload = workdir / (self.file_name + ".enc")
+                try:
+                    self.cipher.encrypt_file(snap, payload)
+                except (StateCryptoError, OSError) as e:
+                    raise StateSyncError(f"snapshot encryption failed: {e}") from e
             stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
             msg = f"{' '.join(reason.split()) or 'snapshot'} {stamp}"
             parent = self._base_sha if self.keep_history else None
-            commit = self._git_repo.commit_file(self.file_name, snap, msg, parent)
+            commit = self._git_repo.commit_file(self.file_name, payload, msg, parent)
             self._push_commit(commit)
             log.info(
-                "pushed state snapshot %s to %s/%s (%s, %d bytes)",
+                "pushed state snapshot %s to %s/%s (%s, %d bytes, %s)",
                 commit[:12],
                 self.remote,
                 self.branch,
                 reason,
-                snap.stat().st_size,
+                payload.stat().st_size,
+                "encrypted" if self.cipher is not None else "PLAINTEXT",
             )
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
@@ -438,15 +497,33 @@ def make_state_sync(
     db_path: Path,
     env: Mapping[str, str] | None = None,
 ) -> StateSync:
-    """Build the configured backend. Env ``STATE_SYNC_BACKEND`` overrides YAML."""
+    """Build the configured backend. Env ``STATE_SYNC_BACKEND`` overrides YAML.
+
+    The git backend is encrypted with ``STATE_ENCRYPTION_KEY``; without a key it
+    raises :class:`StateSyncKeyMissing` (fail closed) unless
+    ``cfg.require_encryption`` is false. A malformed key raises
+    :class:`StateSyncError`.
+    """
     backend = resolve_backend(cfg, env)
     if backend == "none":
         return NoopStateSync()
+    try:
+        cipher = cipher_from_env(env)
+    except StateCryptoError as e:
+        raise StateSyncError(f"invalid state encryption key: {e}") from None
+    require = getattr(cfg, "require_encryption", True)
+    if cipher is None and not require:
+        log.warning(
+            "state sync to git WITHOUT encryption (require_encryption: false); "
+            "only acceptable for a private remote"
+        )
     return GitBranchStateSync(
         repo_dir=Path(cfg.repo_dir),
         db_path=Path(db_path),
         branch=cfg.git_branch,
         remote=cfg.git_remote,
+        cipher=cipher,
+        require_encryption=require,
     )
 
 

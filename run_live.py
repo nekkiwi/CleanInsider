@@ -6,6 +6,9 @@
   python run_live.py replay --from 2026-11-01 --to 2026-12-01 [--output out.jsonl]
   python run_live.py flatten --yes-i-really-mean-it [--include-sweep]
   python run_live.py prereg-report [--enforce] [--trades]
+  python run_live.py gen-state-key
+  python run_live.py seal-logs --out live-logs.tar.gz.enc
+  python run_live.py decrypt --in live.db --out live.plain.db
 
 Paper by default. Live needs ``paper: false`` in YAML AND env
 ``LIVE_TRADING_CONFIRMED=yes``. Secrets come from env / .env (never YAML).
@@ -97,8 +100,9 @@ def cmd_run(cfg: LiveConfig, args: argparse.Namespace) -> int:
         is None
     ):
         return 3
-    sync = make_state_sync(cfg.state_sync, cfg.storage.db_path)
     try:
+        # git backend: fails closed without STATE_ENCRYPTION_KEY (public repo)
+        sync = make_state_sync(cfg.state_sync, cfg.storage.db_path)
         restored = sync.pull()  # False only when the state branch does not exist
         log.info("state pull", extra={"restored": restored})
     except StateSyncError as e:
@@ -334,6 +338,60 @@ def cmd_prereg_report(cfg: LiveConfig, args: argparse.Namespace) -> int:
     return 1 if rep.stop_reason else 0
 
 
+def cmd_gen_state_key(cfg: LiveConfig, args: argparse.Namespace) -> int:
+    """Print a new STATE_ENCRYPTION_KEY. Store it as a repo secret AND in a
+    password manager: without it the live-state snapshot cannot be restored."""
+    from src.live.state_crypto import generate_key
+
+    print(generate_key())
+    return 0
+
+
+def cmd_seal_logs(cfg: LiveConfig, args: argparse.Namespace) -> int:
+    """tar.gz the log dir and encrypt it with STATE_ENCRYPTION_KEY (public
+    GitHub artifacts). Refuses (exit 2) without a key: never ship plaintext."""
+    import io
+    import tarfile
+
+    from src.live.state_crypto import StateCryptoError, cipher_from_env
+
+    try:
+        cipher = cipher_from_env()
+    except StateCryptoError as e:
+        print(f"seal-logs: {e}", file=sys.stderr)
+        return 2
+    if cipher is None:
+        print("seal-logs: STATE_ENCRYPTION_KEY not set; refusing", file=sys.stderr)
+        return 2
+    log_dir = Path(args.log_dir or cfg.storage.log_dir)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        if log_dir.exists():
+            tar.add(str(log_dir), arcname=log_dir.name)
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(cipher.encrypt(buf.getvalue()))
+    print(f"sealed {log_dir.name} -> {out.name}")
+    return 0
+
+
+def cmd_decrypt(cfg: LiveConfig, args: argparse.Namespace) -> int:
+    """Decrypt a sealed state snapshot (``git show origin/live-state:live.db``)
+    or log bundle with STATE_ENCRYPTION_KEY, for local inspection."""
+    from src.live.state_crypto import StateCryptoError, cipher_from_env
+
+    try:
+        cipher = cipher_from_env()
+        if cipher is None:
+            print("decrypt: STATE_ENCRYPTION_KEY not set", file=sys.stderr)
+            return 2
+        cipher.decrypt_file(Path(args.src), Path(args.dst))
+    except StateCryptoError as e:
+        print(f"decrypt: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="run_live.py",
@@ -376,8 +434,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="trip the kill switch (control plane) if a stop boundary is crossed",
     )
     pr.add_argument("--trades", action="store_true", help="include per-trade rows")
+    gk = sub.add_parser(
+        "gen-state-key", help="print a new STATE_ENCRYPTION_KEY (AES-256-GCM)"
+    )
+    sl = sub.add_parser(
+        "seal-logs", help="tar + encrypt the log dir (STATE_ENCRYPTION_KEY)"
+    )
+    sl.add_argument("--out", required=True)
+    sl.add_argument("--log-dir", default=None, help="default: storage.log_dir")
+    dc = sub.add_parser("decrypt", help="decrypt a sealed state snapshot / log bundle")
+    dc.add_argument("--in", dest="src", required=True)
+    dc.add_argument("--out", dest="dst", required=True)
     # allow --config after the subcommand too
-    for sp in (r, st, k, rp, f, pr):
+    for sp in (r, st, k, rp, f, pr, gk, sl, dc):
         sp.add_argument("--config", default=argparse.SUPPRESS)
     return p
 
@@ -394,6 +463,9 @@ def main(argv: list[str] | None = None) -> int:
         "replay": cmd_replay,
         "flatten": cmd_flatten,
         "prereg-report": cmd_prereg_report,
+        "gen-state-key": cmd_gen_state_key,
+        "seal-logs": cmd_seal_logs,
+        "decrypt": cmd_decrypt,
     }
     return handlers[args.cmd](cfg, args)
 
