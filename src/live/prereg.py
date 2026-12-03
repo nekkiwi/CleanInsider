@@ -41,7 +41,8 @@ from src.live.store import Store
 
 log = logging.getLogger(__name__)
 
-#: (N, stop if mean net excess < boundary in bps)
+#: (N, stop if mean net excess < boundary in bps) -- variant A,
+#: docs/PREREGISTRATION.md: 35 - 1.2816 * 373 / sqrt(N), rounded
 SEQUENTIAL_LOOKS: tuple[tuple[int, float], ...] = (
     (40, -41.0),
     (80, -18.0),
@@ -49,6 +50,41 @@ SEQUENTIAL_LOOKS: tuple[tuple[int, float], ...] = (
     (160, -3.0),
     (200, 1.0),
 )
+#: variant B (TP +4% / SL -4%), docs/PREREGISTRATION_B.md: same derivation,
+#: 35 - 1.2816 * 319 / sqrt(N), rounded
+SEQUENTIAL_LOOKS_B: tuple[tuple[int, float], ...] = (
+    (40, -30.0),
+    (80, -11.0),
+    (120, -2.0),
+    (160, 3.0),
+    (200, 6.0),
+)
+
+
+@dataclass(frozen=True)
+class PreregSpec:
+    """Frozen per-variant forward-test parameters."""
+
+    variant: str
+    doc: str
+    looks: tuple[tuple[int, float], ...]
+    take_profit: float
+    stop_loss: float
+
+
+PREREG_SPECS: dict[str, PreregSpec] = {
+    "A": PreregSpec("A", "docs/PREREGISTRATION.md", SEQUENTIAL_LOOKS, 0.05, -0.05),
+    "B": PreregSpec("B", "docs/PREREGISTRATION_B.md", SEQUENTIAL_LOOKS_B, 0.04, -0.04),
+}
+
+
+def prereg_spec(variant: str) -> PreregSpec:
+    try:
+        return PREREG_SPECS[variant]
+    except KeyError:
+        raise ValueError(f"no pre-registration for variant {variant!r}") from None
+
+
 PASS_T = 1.645
 IMPL_MIN_TRADES = 30
 IMPL_MAX_MEDIAN_SHORTFALL_BPS = 15.0
@@ -144,17 +180,20 @@ class SequentialStatus:
     t_at_200: Optional[float]
 
 
-def sequential_status(excess: Sequence[float]) -> SequentialStatus:
+def sequential_status(
+    excess: Sequence[float],
+    looks: Sequence[tuple[int, float]] = SEQUENTIAL_LOOKS,
+) -> SequentialStatus:
     """``excess``: per-trade net excess returns in EXIT order (fractions)."""
     n = len(excess)
-    for look, bound in SEQUENTIAL_LOOKS:
+    for look, bound in looks:
         if n < look:
             return SequentialStatus(n, look, None, None, None, None, None)
         # rounded: a mean exactly on the boundary must not stop on fp noise
         m = round(statistics.fmean(excess[:look]) * 1e4, 9)
         if m < bound:
             return SequentialStatus(n, None, look, m, bound, False, None)
-    _, _, t = mean_sd_t(list(excess[:200]))
+    _, _, t = mean_sd_t(list(excess[: looks[-1][0]]))
     return SequentialStatus(
         n, None, None, None, None, bool(t is not None and t >= PASS_T), t
     )
@@ -204,6 +243,7 @@ class PreregReport:
     implementation: ImplementationStatus
     pending_data: int = 0
     trades: list[dict] = field(default_factory=list)
+    doc: str = "docs/PREREGISTRATION.md"
 
     @property
     def stop_reason(self) -> Optional[str]:
@@ -255,9 +295,15 @@ def _signal_eligible(reasons: Sequence[str]) -> bool:
 class PreregTracker:
     """Builds the report from the store, caching per-trade market data in kv."""
 
-    def __init__(self, store: Store, minute_bars: MinuteBarsFn) -> None:
+    def __init__(
+        self,
+        store: Store,
+        minute_bars: MinuteBarsFn,
+        spec: PreregSpec = PREREG_SPECS["A"],
+    ) -> None:
         self.store = store
         self.minute_bars = minute_bars
+        self.spec = spec
 
     # -- per-trade pieces (cached; computed only once data is >= 16 min old) --
     def _trade_excess(self, pos, now: datetime) -> Optional[dict]:  # noqa: ANN001
@@ -379,10 +425,11 @@ class PreregTracker:
             signals_eligible=eligible,
             signals_filled=filled,
             n_shortfall=len(shortfalls),
-            sequential=sequential_status(excess),
+            sequential=sequential_status(excess, self.spec.looks),
             implementation=impl,
             pending_data=pending,
             trades=trades,
+            doc=self.spec.doc,
         )
 
 
@@ -413,7 +460,7 @@ def enforce_stop(
             f"{reason}. "
             + " | ".join(report.lines())
             + " New entries are blocked; open positions keep their exits. "
-            "Per docs/PREREGISTRATION.md this ends the forward test.",
+            f"Per {report.doc} this ends the forward test.",
             Severity.CRITICAL,
             ("prereg", "kill_switch"),
         )
