@@ -108,7 +108,9 @@ def main() -> None:
                 ],
             )
         )
-        out.append(f"\n#### Hold-out (2026-05-23 … 2026-12-02, burned, descriptive) — {uni}\n")
+        out.append(
+            f"\n#### Hold-out (2026-05-23 … 2026-12-02, burned, descriptive) — {uni}\n"
+        )
         out.append(
             table(
                 x,
