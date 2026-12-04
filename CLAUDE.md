@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this project is
 
 CleanInsider trades **insider open-market purchases (SEC Form 4) intraday, right after
-EDGAR acceptance**. v2 (branch `rebuild/event-driven`) replaced the v1 ML pipeline after an
+EDGAR acceptance**. v2 (built on `rebuild/event-driven`, now `main`) replaced the v1 ML pipeline after an
 audit (`docs/REBUILD_PLAN.md`): the edge sits between the filing and the next open, so v2
 is an event-driven daemon with a simple pre-registered rule, no model.
 
@@ -22,14 +22,16 @@ parameters or stop rule while the test runs** — `tests/live/test_prereg.py` pi
 | Path | What |
 |---|---|
 | `src/live/` | v2 live daemon (`run_live.py`): EDGAR atom poller → Form 4 XML parser → signal rule → Alpaca execution/OCO/time exits, SQLite store, control plane (kill switch / flatten / lease), notifications, pre-registered tracker (`prereg.py`) |
-| `src/research/` | v2 research: OpenInsider row scraper, point-in-time events (`events.py`), Alpaca SIP bar store (`bars.py`, `market.py`), honest backtester (`backtest_v2.py`), live/research parity replay (`live_parity.py`) |
+| `src/research/` | v2 research: OpenInsider row scraper, point-in-time events (`events.py`), Alpaca SIP bar store (`bars.py`, `market.py`), honest backtester (`backtest_v2.py`), live/research parity replay (`live_parity.py`), ML challenger (`ml/`) |
 | `src/live/shadow.py` | shadow variants B/C replayed on A's realised fills (conservative minute-bar OCO model + calibration vs A); `run_live.py shadow-report`, one guarded line in A's daily summary (`docs/PREREGISTRATION_B.md`, `_C.md`) |
 | `src/common/` | logic shared by research and live (`insider_roles.py`: the CEO/CFO regexes) — never fork it |
-| `scripts/research/` | research pipeline scripts (`build_bar_store.py`, `build_events.py`, `run_latency_study.py`, source-parity fixture fetch) |
-| `config/live.yaml` | daemon config (schema + defaults in `src/live/config.py`; unknown keys rejected) |
+| `scripts/research/` | research pipeline scripts (`build_bar_store.py`, `build_events.py`, `run_latency_study.py`, `tpsl_grid.py`, `ml/`, expectation scripts, source-parity fixture fetch) |
+| `scripts/` | ops tools: `healthcheck.py`, `control_watchdog.py`, `live_smoke.py` (read-only paper smoke test) |
+| `config/` | `live.yaml` (variant A, frozen; schema + defaults in `src/live/config.py`; unknown keys rejected), `live_b.yaml` (dormant live variant B) |
 | `deploy/README_LIVE.md` | operator guide: VPS/Docker, Windows, GitHub Actions mode, control plane, monitoring |
-| `docs/` | `REBUILD_PLAN.md` (why v2, phases), `PREREGISTRATION.md` (frozen spec), `DATA_REFRESH.md` |
-| legacy v1 | `scrape_data.py`, `train_walk_forward.py`, `run_inference.py`, `run_backtest.py`, `src/alpaca/`, `src/scrapers/`, `src/preprocess*`, `daily_inference.yaml` — kept for reference, **not** the live system |
+| `docs/` | `REBUILD_PLAN.md` (why v2, phases), `PREREGISTRATION.md` (frozen spec), `PREREGISTRATION_B.md` / `_C.md` (shadow variants) |
+| `results/` | v2 evidence: `latency_study.md`, `latency_verdict.md`, `skeptic_report.md`, `ml/tabpfn_challenger.md`, `tpsl_grid.md` (+ CSV tables) |
+| legacy v1 | `scrape_data.py`, `train_walk_forward.py`, `run_inference.py`, `run_backtest.py`, `run_reconcile.py`, `run_robustness.py`, `evaluate_strategies.py`, `src/alpaca/`, `src/scrapers/`, `src/preprocess*`, `src/training*`, `src/scrape_*.py`, `src/config.py`, `scripts/{prepare_deploy,upload_models_to_drive,check_data_freshness}.py`, `docs/DATA_REFRESH.md`, `deploy/model_*`, top-level `tests/test_*.py` — kept for reference (tests still run in CI), **not** the live system |
 
 ## Commands (Windows, PowerShell, repo root; `.venv` is Python 3.13)
 
