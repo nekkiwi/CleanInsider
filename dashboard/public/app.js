@@ -21,6 +21,11 @@
   // ------------------------------------------------------------------ state
   var lastGood = null; // last successfully parsed snapshot
   var lastGoodAt = null; // Date when it was fetched
+  // Central clock: Cloudflare's time (X-Server-Time on /api/snapshot) minus
+  // this computer's clock, measured at the midpoint of each fetch. Every "now"
+  // on the page goes through nowMs(), never the bare computer clock.
+  var clockOffsetMs = 0;
+  var clockSynced = false;
   var inflight = false;
   var refreshTimer = null;
   var charts = []; // {host, draw}
@@ -149,6 +154,12 @@
   }
 
   // ------------------------------------------------------------------- time
+  function nowMs() {
+    return Date.now() + clockOffsetMs;
+  }
+  function nowDate() {
+    return new Date(nowMs());
+  }
   function parseTs(s) {
     if (s === null || s === undefined || s === '') return null;
     var d = new Date(s);
@@ -174,20 +185,13 @@
     month: '2-digit',
     day: '2-digit',
   });
-  var etParts = new Intl.DateTimeFormat('en-US', {
-    timeZone: ET_TZ,
-    weekday: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  });
   var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
   /** "Dec 4, 12:42 ET" (or "12:42 ET" when mode === 'auto' and it is today in ET). */
   function fmtET(s, mode) {
     var d = s instanceof Date ? s : parseTs(s);
     if (!d) return NA;
-    if (mode === 'auto' && etDayKey.format(d) === etDayKey.format(new Date())) {
+    if (mode === 'auto' && etDayKey.format(d) === etDayKey.format(nowDate())) {
       return etTime.format(d) + ' ET';
     }
     return etDateTime.format(d) + ' ET';
@@ -221,7 +225,7 @@
   }
   function relFromNow(s) {
     var d = s instanceof Date ? s : parseTs(s);
-    return d ? relText(Date.now() - d.getTime()) : NA;
+    return d ? relText(nowMs() - d.getTime()) : NA;
   }
   /** A span whose relative text refreshes on every tick. */
   function relSpan(s, cls) {
@@ -232,7 +236,7 @@
       return span;
     }
     span.dataset.ts = d.toISOString();
-    span.textContent = relText(Date.now() - d.getTime());
+    span.textContent = relText(nowMs() - d.getTime());
     span.title = d.toISOString();
     return span;
   }
@@ -247,14 +251,20 @@
       el('span', { class: 'muted' }, ' · ', relSpan(s))
     );
   }
-  function etRegularHoursNow() {
-    var p = {};
-    etParts.formatToParts(new Date()).forEach(function (x) {
-      p[x.type] = x.value;
-    });
-    if (p.weekday === 'Sat' || p.weekday === 'Sun') return false;
-    var mins = (parseInt(p.hour, 10) % 24) * 60 + parseInt(p.minute, 10);
-    return mins >= 570 && mins < 960; // 09:30 - 16:00 ET (holidays not modelled)
+  /** Is the regular session open right now (central clock)? Uses the
+   * daemon's exchange-calendar times (holidays, half days) from the snapshot:
+   * true / false, or null when the snapshot cannot tell (then the caller
+   * falls back to the snapshot's own regular_hours flag). */
+  function marketOpenNow(mk) {
+    var now = nowMs();
+    var so = parseTs(mk.session_open);
+    var sc = parseTs(mk.session_close);
+    if (so && sc && etDayKey.format(so) === etDayKey.format(new Date(now))) {
+      return now >= so.getTime() && now < sc.getTime();
+    }
+    var no = parseTs(mk.next_open);
+    if (no && now < no.getTime()) return false; // before the next open
+    return null;
   }
 
   // ---------------------------------------------------------- UI primitives
@@ -800,6 +810,7 @@
       ' · push reason ' + str(snap.push_reason),
       ' · generated ' + fmtET(snap.generated_at),
       ' · times in America/New_York (ET)',
+      clockSynced ? ' · clock: Cloudflare server time' : ' · clock: this computer (server time unavailable)',
     ]);
 
     drawCharts();
@@ -854,7 +865,7 @@
     var alive;
     if (s.running === false) alive = badge('neutral', 'Session ended', '■');
     else if (!hb) alive = badge('neutral', 'Unknown (no heartbeat)', '?');
-    else if (gen && Date.now() - gen.getTime() > STALE_MS) alive = badge('warning', 'Unknown - snapshot stale');
+    else if (gen && nowMs() - gen.getTime() > STALE_MS) alive = badge('warning', 'Unknown - snapshot stale');
     else if (gen && gen.getTime() - hb.getTime() > HEARTBEAT_LATE_MS) alive = badge('critical', 'Heartbeat late');
     else alive = badge('good', s.running === true ? 'Alive, running' : 'Alive');
 
@@ -862,14 +873,27 @@
     var cbVal = s.circuit_breaker_open === true ? badge('critical', 'OPEN') : s.circuit_breaker_open === false ? badge('good', 'Closed') : badge('neutral', NA, '?');
 
     var mktVal;
-    if (mk.regular_hours === true) mktVal = badge('good', 'Open (regular hours)');
+    var openNow = marketOpenNow(mk);
+    if (openNow === true) mktVal = badge('good', 'Open (regular hours)');
+    else if (openNow === false && mk.extended_hours === true && gen && nowMs() - gen.getTime() < STALE_MS) mktVal = badge('info', 'Extended hours');
+    else if (openNow === false) mktVal = badge('neutral', 'Closed', '○');
+    else if (mk.regular_hours === true) mktVal = badge('good', 'Open (regular hours)');
     else if (mk.extended_hours === true) mktVal = badge('info', 'Extended hours');
     else if (mk.regular_hours === false) mktVal = badge('neutral', 'Closed', '○');
     else mktVal = badge('neutral', NA, '?');
 
+    var skew = dash.clock_skew_s;
+    var skewWarn = isNum(dash.clock_warn_s) ? dash.clock_warn_s : 2;
+    var daemonClockVal = isNum(skew)
+      ? el('span', null, (skew >= 0 ? '+' : MINUS) + Math.abs(skew).toFixed(1) + ' s vs Cloudflare ', Math.abs(skew) > skewWarn ? badge('warning', 'off') : badge('good', 'in sync'))
+      : el('span', { class: 'muted', text: 'not measured yet' });
+    var pageClockVal = clockSynced
+      ? el('span', null, 'Cloudflare server time', Math.abs(clockOffsetMs) > 2000 ? el('span', { class: 'muted' }, ' (your computer is ' + relText(Math.abs(clockOffsetMs)).replace(/ ago$/, '') + (clockOffsetMs > 0 ? ' behind' : ' ahead') + ', corrected)') : null)
+      : badge('warning', 'computer clock (no server time)');
+
     var leaseExp = parseTs(lease.expires_at);
     var leaseVal = leaseExp
-      ? el('span', null, fmtET(leaseExp, 'auto'), ' ', el('span', { class: leaseExp.getTime() < Date.now() ? 'neg' : 'muted' }, '(', leaseExp.getTime() < Date.now() ? 'expired ' : '', relSpan(lease.expires_at), ')'))
+      ? el('span', null, fmtET(leaseExp, 'auto'), ' ', el('span', { class: leaseExp.getTime() < nowMs() ? 'neg' : 'muted' }, '(', leaseExp.getTime() < nowMs() ? 'expired ' : '', relSpan(lease.expires_at), ')'))
       : NA;
 
     var pushFail = isNum(dash.consecutive_failures) && dash.consecutive_failures > 0;
@@ -907,6 +931,8 @@
           kv('Last state push', timeWithRel(s.last_state_push)),
           kv('Last daily report', s.last_daily_report ? fmtDay(String(s.last_daily_report)) : NA),
           kv('Dashboard push OK', timeWithRel(dash.last_push_ok), pushFail ? badge('warning', dash.consecutive_failures + ' failed') : null),
+          kv('Daemon clock', daemonClockVal),
+          kv('Page clock', pageClockVal),
         ])
       )
     );
@@ -1691,7 +1717,7 @@
 
   // ============================================================ age + banners
   function tick() {
-    var now = Date.now();
+    var now = nowMs();
     document.querySelectorAll('.rel[data-ts]').forEach(function (n) {
       var d = new Date(n.dataset.ts);
       if (!isNaN(d.getTime())) n.textContent = relText(now - d.getTime());
@@ -1718,7 +1744,8 @@
     if (stale) {
       var status = obj(lastGood.status);
       var mk = obj(status.market);
-      var marketHours = etRegularHoursNow() || mk.regular_hours === true;
+      var openNow = marketOpenNow(mk);
+      var marketHours = openNow === null ? mk.regular_hours === true : openNow;
       var ended = status.running === false ? ' The last session ended cleanly (session ended).' : '';
       if (marketHours) {
         staleBox.appendChild(banner('warning', 'Snapshot is ' + relText(age).replace(/ ago$/, '') + ' old during market hours.', 'The daemon or its dashboard push may be down - check GitHub Actions / the VPS.' + ended));
@@ -1764,6 +1791,16 @@
     }, REFRESH_MS);
   }
 
+  /** Take the central clock from X-Server-Time (Cloudflare, ms). The offset
+   * is measured against the midpoint of the request; a slow round trip
+   * (> 10 s) is ignored so a stalled fetch cannot skew the page clock. */
+  function syncClock(res, t0, t1) {
+    var st = Number(res && res.headers && res.headers.get('x-server-time'));
+    if (!isFinite(st) || st <= 0 || t1 - t0 > 10000) return;
+    clockOffsetMs = st - (t0 + t1) / 2;
+    clockSynced = true;
+  }
+
   function load() {
     if (inflight) return;
     inflight = true;
@@ -1771,8 +1808,10 @@
     $('refresh-btn').disabled = true;
     setRefreshState('Refreshing...');
     var url = sourceUrl();
+    var t0 = Date.now();
     fetch(url, { cache: 'no-store', credentials: 'same-origin', redirect: 'manual', headers: { Accept: 'application/json' } })
       .then(function (res) {
+        syncClock(res, t0, Date.now());
         if (res.type === 'opaqueredirect' || res.status === 401) return { kind: 'auth' };
         if (res.status === 403) return { kind: 'forbidden' };
         if (res.status === 404) return { kind: 'missing' };
@@ -1797,7 +1836,7 @@
         var keepNote = lastGood ? ' Showing the last good snapshot.' : '';
         if (r.kind === 'ok') {
           lastGood = r.data;
-          lastGoodAt = new Date();
+          lastGoodAt = nowDate();
           if (r.data.schema_version !== 1) setFetchBanner(banner('warning', 'Unexpected schema_version ' + str(r.data.schema_version) + '.', 'This page understands version 1; rendering best effort.'));
           else setFetchBanner(null);
           try {
@@ -1806,7 +1845,7 @@
             setFetchBanner(banner('critical', 'Render failed.', String((e && e.message) || e)));
             if (window.console) console.error(e);
           }
-          setRefreshState('Updated ' + etTime.format(new Date()) + ' ET');
+          setRefreshState('Updated ' + etTime.format(nowDate()) + ' ET');
         } else if (r.kind === 'auth') {
           setFetchBanner(banner('critical', 'Not signed in - reload to log in via Cloudflare Access.', keepNote));
           if (!lastGood) setAllEmpty('Not signed in.');
@@ -1823,7 +1862,7 @@
           var msg = r.kind === 'http' ? 'Server error (HTTP ' + r.status + ').' : r.kind === 'parse' ? 'Snapshot is not valid JSON.' : 'Network error - could not reach the dashboard API.';
           setFetchBanner(banner('critical', msg, keepNote || 'Will retry automatically.'));
           if (!lastGood) setAllEmpty('Could not load data.');
-          setRefreshState('Refresh failed ' + etTime.format(new Date()) + ' ET');
+          setRefreshState('Refresh failed ' + etTime.format(nowDate()) + ' ET');
         }
         tick();
       })

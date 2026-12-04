@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -20,6 +20,7 @@ from src.live.dashboard import (
     KVPusher,
     KVPushError,
     build_snapshot,
+    clock_skew_s,
     scrub,
     secret_values,
 )
@@ -311,9 +312,12 @@ def test_alert_recording_notifier_forwards_even_if_recording_breaks():
 # KV pusher
 # --------------------------------------------------------------------------- #
 class _Resp:
-    def __init__(self, code: int, body: dict | None = None) -> None:
+    def __init__(
+        self, code: int, body: dict | None = None, headers: dict | None = None
+    ) -> None:
         self.status_code = code
         self._body = body
+        self.headers = headers or {}
 
     def json(self):
         if self._body is None:
@@ -365,6 +369,34 @@ def test_pusher_errors_hold_no_url_or_token(sess, msg):
         p.put("k", b"x")
     assert str(ei.value) == msg
     assert ei.value.__cause__ is None
+
+
+def test_clock_skew_from_date_header():
+    hdr = {"Date": "Fri, 04 Dec 2026 17:00:00 GMT"}
+    server_mid = datetime(2026, 12, 4, 17, 0, 0, tzinfo=timezone.utc).timestamp() + 0.5
+    assert clock_skew_s(hdr, server_mid - 0.1, server_mid + 0.1) == 0.0
+    assert clock_skew_s(hdr, server_mid + 6.9, server_mid + 7.1) == 7.0  # local fast
+    assert clock_skew_s(hdr, server_mid - 3.1, server_mid - 2.9) == -3.0  # local slow
+    assert clock_skew_s({}, 0, 1) is None
+    assert clock_skew_s(None, 0, 1) is None
+    assert clock_skew_s({"Date": "garbage"}, 0, 1) is None
+
+
+def test_pusher_records_clock_skew_from_cloudflare():
+    now_hdr = datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
+    p = KVPusher(
+        "t",
+        "a",
+        "n",
+        session=_Session(_Resp(200, {"success": True}, {"Date": now_hdr})),
+    )
+    assert p.clock_skew_s is None
+    p.put("k", b"x")
+    assert p.clock_skew_s is not None and abs(p.clock_skew_s) < 2.0
+    # a response without a Date header keeps the last measurement
+    p._session = _Session(_Resp(200, {"success": True}))
+    p.put("k", b"x")
+    assert p.clock_skew_s is not None
 
 
 # --------------------------------------------------------------------------- #
@@ -590,3 +622,24 @@ def test_cloudflare_app_has_no_secrets_and_checks_access():
     index = (ROOT / "dashboard" / "public" / "index.html").read_text()
     assert "<script>" not in index and "http://" not in index
     assert "https://" not in index  # no external CDNs
+
+
+def test_clock_skew_in_state_and_alerted_once_per_day(tmp_path):
+    fp = FakePusher()
+    pub, notifier, _, clock = _publisher(tmp_path, fp)
+    assert pub.state()["clock_skew_s"] is None
+    fp.clock_skew_s = 1.5  # within tolerance: shown, no alert
+    pub.push("periodic")
+    pub.wait(2)
+    assert pub.state()["clock_skew_s"] == 1.5
+    assert "Daemon clock off" not in notifier.titles()
+    fp.clock_skew_s = -12.0
+    for _ in range(3):
+        pub.push("periodic")
+        pub.wait(2)
+    assert notifier.titles().count("Daemon clock off") == 1
+    assert "-12.0 s" in notifier.alerts[-1].body
+    clock.advance(days=1)
+    pub.push("periodic")
+    pub.wait(2)
+    assert notifier.titles().count("Daemon clock off") == 2

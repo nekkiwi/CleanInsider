@@ -33,9 +33,11 @@ import json
 import logging
 import os
 import threading
+import time
 from collections import Counter, deque
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Mapping, Optional
 from urllib.parse import quote
 
@@ -53,6 +55,13 @@ ENV_ACCOUNT = "CLOUDFLARE_ACCOUNT_ID"
 ENV_NAMESPACE = "CLOUDFLARE_KV_NAMESPACE_ID"
 KV_ALERTED_DAY = "dashboard:push_alerted_day"
 KV_ALERTS = "dashboard:alerts"
+KV_CLOCK_ALERTED_DAY = "dashboard:clock_alerted_day"
+# Daemon clock vs Cloudflare's HTTP ``Date`` header (1 s resolution, so the
+# measurement is only good to about +-1 s): warn on the dashboard above
+# CLOCK_WARN_S, ntfy once per ET day above CLOCK_ALERT_S. The trading clock
+# matters: entry window 09:30-15:49 ET, cancel at acceptance + 10 min.
+CLOCK_WARN_S = 2.0
+CLOCK_ALERT_S = 5.0
 MAX_ALERTS = 50
 EPOCH = datetime(2000, 1, 1, tzinfo=timezone.utc)
 
@@ -745,6 +754,24 @@ class KVPushError(RuntimeError):
     """A KV write failed; the message holds no URL, ids or token."""
 
 
+def clock_skew_s(
+    headers: Optional[Mapping[str, str]], t_send: float, t_recv: float
+) -> Optional[float]:
+    """Local clock minus the server's, from an HTTP ``Date`` header. The header
+    is truncated to whole seconds, so its midpoint (+0.5 s) is compared with
+    the midpoint of the request. None if the header is missing or unparsable."""
+    try:
+        raw = headers.get("Date") if headers is not None else None
+        if not raw:
+            return None
+        server = parsedate_to_datetime(str(raw))
+        if server.tzinfo is None:
+            return None
+        return round((t_send + t_recv) / 2.0 - (server.timestamp() + 0.5), 2)
+    except Exception:  # noqa: BLE001 - informational only
+        return None
+
+
 class KVPusher:
     """``PUT accounts/{id}/storage/kv/namespaces/{ns}/values/{key}`` with a
     Bearer API token (scope: Workers KV Storage Edit), raw body."""
@@ -762,6 +789,8 @@ class KVPusher:
         self._ns = (namespace_id or "").strip()
         self.timeout_s = timeout_s
         self._session = session
+        # local clock minus Cloudflare's clock, from the last successful PUT
+        self.clock_skew_s: Optional[float] = None
 
     @classmethod
     def from_env(
@@ -790,6 +819,7 @@ class KVPusher:
             import requests
 
             session = requests
+        t_send = time.time()
         try:
             resp = session.put(
                 self.url(key),
@@ -802,6 +832,7 @@ class KVPusher:
             )
         except Exception as e:  # noqa: BLE001 - re-raised without URL / token
             raise KVPushError(type(e).__name__) from None
+        t_recv = time.time()
         code = int(getattr(resp, "status_code", 0) or 0)
         if not 200 <= code < 300:
             raise KVPushError(f"HTTP {code}")
@@ -811,6 +842,9 @@ class KVPusher:
             ok = True
         if not ok:
             raise KVPushError(f"HTTP {code} success=false")
+        skew = clock_skew_s(getattr(resp, "headers", None), t_send, t_recv)
+        if skew is not None:
+            self.clock_skew_s = skew
 
     def __repr__(self) -> str:  # never print the token / ids
         return f"KVPusher(enabled={self.enabled})"
@@ -854,10 +888,14 @@ class DashboardPublisher:
         return th is not None and th.is_alive()
 
     def state(self) -> dict:
+        skew = getattr(self.pusher, "clock_skew_s", None)
         with self._lock:
             return {
                 "last_push_ok": _iso(self._last_ok),
                 "consecutive_failures": self._failures,
+                # daemon clock minus Cloudflare's (s, +-1 s); None until a push
+                "clock_skew_s": skew if isinstance(skew, (int, float)) else None,
+                "clock_warn_s": CLOCK_WARN_S,
             }
 
     # -- worker ------------------------------------------------------------- #
@@ -876,7 +914,28 @@ class DashboardPublisher:
             self._last_error = None
             self._last_ok = datetime.now(timezone.utc)
 
+    def _maybe_alert_clock(self) -> None:
+        skew = getattr(self.pusher, "clock_skew_s", None)
+        if not isinstance(skew, (int, float)) or abs(skew) <= CLOCK_ALERT_S:
+            return
+        day = to_et(self.clock.now()).date().isoformat()
+        if self.store.kv_get(KV_CLOCK_ALERTED_DAY) == day:
+            return
+        self.store.kv_set(KV_CLOCK_ALERTED_DAY, day)
+        log.warning("daemon clock differs from Cloudflare by %.1f s", skew)
+        self.notifier.send(
+            Alert(
+                "Daemon clock off",
+                f"Daemon clock differs from Cloudflare's by {skew:+.1f} s "
+                f"(limit {CLOCK_ALERT_S:.0f} s). Entry window and order "
+                "cancel times use this clock; check the host's NTP sync.",
+                Severity.WARNING,
+                ("dashboard", "clock"),
+            )
+        )
+
     def _maybe_alert(self) -> None:
+        self._maybe_alert_clock()
         with self._lock:
             n, err = self._failures, self._last_error
         if n < self.dcfg.alert_after_failures:
@@ -946,6 +1005,7 @@ __all__ = [
     "DashboardPublisher",
     "KVPushError",
     "KVPusher",
+    "clock_skew_s",
     "SCHEMA_VERSION",
     "build_snapshot",
     "scrub",
