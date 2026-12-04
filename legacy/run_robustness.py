@@ -12,10 +12,10 @@ loads the REAL 25-model ensembles and the REAL test/validation data, so it is
 not part of the unit suite.
 
 Usage:
-    python run_robustness.py
-    python run_robustness.py --model-type LightGBM
-    python run_robustness.py --strategy 1w_tp0p05_sl-0p05 --strategy 2w_tp0p05_sl-0p05
-    python run_robustness.py --n-trials 60        # trials for the deflated Sharpe
+    python legacy/run_robustness.py
+    python legacy/run_robustness.py --model-type LightGBM
+    python legacy/run_robustness.py --strategy 1w_tp0p05_sl-0p05 --strategy 2w_tp0p05_sl-0p05
+    python legacy/run_robustness.py --n-trials 60        # trials for the deflated Sharpe
 """
 
 import argparse
@@ -25,7 +25,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from run_backtest import build_spx_arrays
+# Repo root on sys.path so `src` resolves when run as `python legacy/<script>.py`.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from legacy.run_backtest import build_spx_arrays
 from src import config
 from src.training.backtester import simulate_daily_portfolio
 from src.training.ensemble_backtest import (

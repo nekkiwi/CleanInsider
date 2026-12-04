@@ -5,16 +5,16 @@ Upload trained models to Google Drive.
 Supports uploading multiple model strategies for parallel inference.
 
 Usage:
-    python scripts/upload_models_to_drive.py --strategies 1w_tp0p05_sl-0p05 2w_tp0p05_sl-0p05 1m_tp0p05_sl-0p05
-    python scripts/upload_models_to_drive.py --dry-run
-    python scripts/upload_models_to_drive.py --list  # List available strategies
+    python legacy/scripts/upload_models_to_drive.py --strategies 1w_tp0p05_sl-0p05 2w_tp0p05_sl-0p05 1m_tp0p05_sl-0p05
+    python legacy/scripts/upload_models_to_drive.py --dry-run
+    python legacy/scripts/upload_models_to_drive.py --list  # List available strategies
 """
 
 import argparse
 import sys
 from pathlib import Path
 
-project_root = Path(__file__).resolve().parent.parent
+project_root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(project_root))
 
 from src import config

@@ -12,10 +12,10 @@ This script:
 7. Logs results to Google Drive
 
 Usage:
-    python run_inference.py                    # Full pipeline
-    python run_inference.py --dry-run          # No actual trades
-    python run_inference.py --no-trade         # Generate signals only
-    python run_inference.py --download-models  # Just download models
+    python legacy/run_inference.py                    # Full pipeline
+    python legacy/run_inference.py --dry-run          # No actual trades
+    python legacy/run_inference.py --no-trade         # Generate signals only
+    python legacy/run_inference.py --download-models  # Just download models
 """
 
 import argparse
@@ -24,6 +24,9 @@ import sys
 from pathlib import Path
 
 import pandas as pd
+
+# Repo root on sys.path so `src` resolves when run as `python legacy/<script>.py`.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src import config
 from src.alpaca.google_drive import GoogleDriveClient

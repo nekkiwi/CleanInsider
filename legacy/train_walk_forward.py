@@ -1,7 +1,12 @@
 # file: train_walk_forward.py
 
 import argparse
+import sys
 import time
+from pathlib import Path
+
+# Repo root on sys.path so `src` resolves when run as `python legacy/<script>.py`.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src import config
 from src.training_pipeline import ModelTrainer

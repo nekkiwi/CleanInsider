@@ -1,5 +1,5 @@
 # Keep the build context small and secret-free. The image only needs:
-# src/, run_live.py, config/, scripts/healthcheck.py, requirements-live.txt.
+# src/, run_live.py, config/, scripts/healthcheck.py, requirements/live.txt.
 
 # Secrets -- never bake into an image
 .env
@@ -31,6 +31,7 @@ logs/
 state/
 docs/
 tests/
+legacy/
 *.parquet
 *.pkl
 *.db

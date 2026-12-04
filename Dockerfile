@@ -1,7 +1,7 @@
 # CleanInsider live trading daemon (v2).
 #
 # python:3.12-slim rather than 3.13: PyYAML 6.0.1 (pinned in
-# requirements-live.txt) publishes no CPython 3.13 manylinux wheels, and the
+# requirements/live.txt) publishes no CPython 3.13 manylinux wheels, and the
 # slim image has no compiler.
 #
 #   docker compose up -d --build        (see deploy/README_LIVE.md)
@@ -19,8 +19,8 @@ ARG APP_GID=1000
 
 WORKDIR /app
 
-COPY requirements-live.txt ./
-RUN pip install --only-binary=:all: -r requirements-live.txt
+COPY requirements/live.txt requirements/live.txt
+RUN pip install --only-binary=:all: -r requirements/live.txt
 
 RUN groupadd --gid "${APP_GID}" app \
     && useradd --uid "${APP_UID}" --gid "${APP_GID}" --no-create-home \

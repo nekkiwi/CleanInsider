@@ -1,6 +1,0 @@
-# requirements-live-dev.txt -- test/lint tooling for the live daemon.
-#   pip install -r requirements-live.txt -r requirements-live-dev.txt
-pytest==8.4.1
-pytest-mock==3.14.1
-ruff==0.12.7
-black==25.1.0
