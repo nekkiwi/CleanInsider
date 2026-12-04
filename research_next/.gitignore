@@ -1,0 +1,10 @@
+# raw data / caches stay out of git (public repo); code, READMEs and small tables only
+*.parquet
+*.pkl
+*.feather
+*.sqlite
+*.db
+*.zip
+*.gz
+http_cache/
+cache/
