@@ -420,6 +420,9 @@ class FetchResult:
     # the feed, and when the index page + XML were fetched and parsed
     seen_at: datetime | None = None
     fetched_at: datetime | None = None
+    # transient failure the poller will retry on a later poll: the caller must
+    # NOT mark the accession as known (that would stop the retry for good)
+    retryable: bool = False
 
 
 class EdgarPoller:
@@ -451,10 +454,13 @@ class EdgarPoller:
         self._seen: OrderedDict[str, None] = OrderedDict()
         self._seen_cache_size = max(1, seen_cache_size)
         self._failures: dict[str, int] = {}
+        # first poll that listed a filing still being retried (latency log)
+        self._first_seen: dict[str, datetime] = {}
         self._max_attempts = max(1, max_attempts_per_filing)
 
     def _remember(self, accession: str) -> None:
         self._failures.pop(accession, None)
+        self._first_seen.pop(accession, None)
         self._seen[accession] = None
         self._seen.move_to_end(accession)
         while len(self._seen) > self._seen_cache_size:
@@ -503,6 +509,7 @@ class EdgarPoller:
         for entry in new_entries:
             filing: Form4Filing | None = None
             error: str | None = None
+            first_seen = self._first_seen.get(entry.accession, seen_at)
             try:
                 filing = self._fetch_filing(entry)
             except Form4ParseError as exc:
@@ -524,13 +531,17 @@ class EdgarPoller:
                 self._record_transient_failure(entry.accession)
             else:
                 self._remember(entry.accession)
+            retryable = error is not None and entry.accession in self._failures
+            if retryable:
+                self._first_seen.setdefault(entry.accession, first_seen)
             results.append(
                 FetchResult(
                     entry=entry,
                     filing=filing,
                     error=error,
-                    seen_at=seen_at,
+                    seen_at=first_seen,
                     fetched_at=self._now(),
+                    retryable=retryable,
                 )
             )
         return results

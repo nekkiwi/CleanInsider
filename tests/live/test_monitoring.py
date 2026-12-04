@@ -467,3 +467,62 @@ def test_snapshot_has_monitoring_section(tmp_path):
     assert m["available"] and m["latency_today"]["n_filings"] == 0
     assert "worst" not in m["latency_today"]  # accession ids stay in the CLI
     assert m["coverage"] == [] and m["fill_audit"]["entries_filled"] == 0
+
+
+# --------------------------------------------------------------------------- #
+# transient fetch failures are retried, not marked seen
+# --------------------------------------------------------------------------- #
+class FlakyEdgar:
+    """Feed lists one filing; its index page fails ``fail_times`` times."""
+
+    def __init__(self, clock: FakeClock, acc: str, fail_times: int) -> None:
+        self.clock, self.acc, self.fail_left = clock, acc, fail_times
+
+    def get(self, url: str) -> bytes:
+        if "getcurrent" in url:
+            return _atom(self.acc)
+        if url.endswith("-index.htm"):
+            if self.fail_left > 0:
+                self.fail_left -= 1
+                raise EdgarHTTPError(url, 503, "service unavailable")
+            return _index_html("2026-12-03 10:00:00")
+        return _xml()
+
+
+def _flaky_env(tmp_path, fail_times: int):
+    t0 = et(2026, 12, 3, 10, 0, 10)
+    env = make_env(tmp_path, t0, CFG)
+    env.md.liquid("ACME")
+    acc = "0001234567-26-000042"
+    env.daemon.poller = EdgarPoller(
+        FlakyEdgar(env.clock, acc, fail_times),
+        is_known=env.store.has_filing,
+        now=env.clock.now,
+    )
+    return env, acc, t0
+
+
+def test_transient_fetch_failure_is_retried_and_traded(tmp_path):
+    env, acc, t0 = _flaky_env(tmp_path, fail_times=1)
+    env.daemon.poll_feed()
+    assert not env.store.has_filing(acc)  # not marked seen: retry stays possible
+    env.clock.advance(seconds=15)
+    env.daemon.poll_feed()
+    assert env.store.filing_status(acc) == "parsed"
+    sig = env.store.get_signal(acc)
+    assert sig is not None and sig.accepted
+    (t,) = env.store.filing_timings(t0 - timedelta(hours=1), t0 + timedelta(hours=1))
+    assert t.feed_seen_at == t0  # latency counts from the FIRST sighting
+
+
+def test_transient_fetch_failure_gives_up_after_max_attempts(tmp_path):
+    env, acc, _ = _flaky_env(tmp_path, fail_times=99)
+    for _ in range(2):
+        env.daemon.poll_feed()
+        env.clock.advance(seconds=15)
+        assert not env.store.has_filing(acc)
+    env.daemon.poll_feed()  # third failure: the poller gives up
+    assert env.store.filing_status(acc) == "parse_error"
+    env.clock.advance(seconds=15)
+    env.daemon.poll_feed()  # known now: not fetched again
+    assert env.store.filing_status(acc) == "parse_error"

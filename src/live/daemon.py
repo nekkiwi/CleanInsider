@@ -663,6 +663,11 @@ class LiveDaemon:
     def handle_filing(self, r: FetchResult) -> Optional[SignalRow]:
         acc = r.entry.accession
         timing = {"feed_updated": r.entry.updated, "feed_seen_at": r.seen_at}
+        if r.retryable:
+            # transient fetch failure the poller retries on its next polls:
+            # recording it now would mark it known and stop the retry for good
+            log.warning("filing fetch failed; will retry", extra={"accession": acc})
+            return None
         if r.error or r.filing is None:
             self.store.record_filing(
                 acc, "parse_error", error=(r.error or "no filing")[:500], **timing
