@@ -88,7 +88,30 @@ def test_priority_table_order_and_tiers():
             "is_bb_candidate": [False, True, True, False, False, False, False],
             "is_502": [True, False, False, True, True, True, True],
             "excluded": [False, False, False, False, True, False, False],
+            "session": ["ah", "pre", "rth", "rth", "ah", "rth", "rth"],
         }
     )
     p = FB.priority_table(ev).set_index("accession")["priority"].to_dict()
-    assert p == {"a": 1, "b": 2, "c": 3, "d": 4, "e": 5}
+    # a: non-RTH strict 5.02 and b: non-RTH strict 8.01 fall in the 2,000 samples;
+    # c: RTH strict 2.02 candidate -> 1; d: liquid-only -> 6; e: excluded -> 7
+    assert p == {"a": 2, "b": 2, "c": 1, "d": 6, "e": 7}
+
+
+def test_priority_table_sample_caps_at_2000():
+    n = 2500
+    ev = pd.DataFrame(
+        {
+            "accession": [f"x{i:05d}" for i in range(n)],
+            "form": ["8-K"] * n,
+            "liquid": [True] * n,
+            "liquid_strict": [True] * n,
+            "items": ["5.02"] * n,
+            "is_bb_candidate": [False] * n,
+            "is_502": [True] * n,
+            "excluded": [False] * n,
+            "session": ["ah"] * n,
+        }
+    )
+    p = FB.priority_table(ev)["priority"].value_counts().to_dict()
+    assert p == {2: 2000, 3: 500}
+    assert FB.priority_table(ev)["priority"].value_counts().to_dict() == p

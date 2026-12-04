@@ -9,12 +9,13 @@ the primary 8-K document, every EX-99.x exhibit and every document EFTS matched
 ``bodies/manifest.jsonl`` (resume marker); ``manifest`` compacts it into
 ``data/research_8k/bodies_manifest.parquet`` (one row per kept document).
 
-Priority (PREREG budget order), random order (seed 8) within a tier:
-  1 Item 5.02 in liquid_strict          2 buyback 8.01/7.01 cand. in liquid_strict
-                                          + 8.01/7.01 filings of the broad
-                                          "repurchase" recall frame (§3.4)
-  3 buyback 2.02 cand. in liquid_strict 4 the rest of the liquid universe
-  5 globally excluded filings of the liquid universe
+Priority, stable pseudo-random order (seed 8) within a tier; candidates =
+5.02, buyback 8.01/7.01 and buyback 2.02 in liquid_strict, not excluded:
+  1 every candidate accepted in RTH (all years)
+  2 random 2,000 non-RTH 5.02 + random 2,000 non-RTH buyback 8.01/7.01 (seed 8)
+    + 8.01/7.01 filings of the broad "repurchase" recall frame (§3.4)
+  3 remaining 5.02   4 remaining buyback 8.01/7.01   5 remaining buyback 2.02
+  6 the rest of the liquid universe   7 globally excluded liquid filings
 Only form 8-K, acceptance 2016-01-04 .. 2026-11-24.
 
 Usage: fetch_bodies.py run [--max-requests N_FILINGS] [--rate 1.8] [--workers 4]
@@ -94,17 +95,30 @@ def priority_table(ev: pd.DataFrame) -> pd.DataFrame:
         e["efts_broad_frame"] if "efts_broad_frame" in e else pd.Series(False, e.index)
     )
     recall = strict & frame & s8 & ~s202 & ~bb
+    ok = strict & ~excl
+    a502 = ok & d502
+    b801 = ok & bb & s8 & ~s202
+    c202 = ok & bb & s202
+    rth = e["session"].eq("rth")
+    sample = pd.Series(False, index=e.index)
+    for m in (a502 & ~rth, b801 & ~rth):  # random 2,000 non-RTH each (seed 8)
+        accs = np.sort(e.loc[m, "accession"].to_numpy())
+        pick = np.random.default_rng(8).choice(
+            accs, min(2000, len(accs)), replace=False
+        )
+        sample |= e["accession"].isin(set(pick)) & m
     pr = np.select(
         [
             ~(bb | d502 | recall),
             excl,
-            strict & d502,
-            strict & bb & s8 & ~s202,
-            recall,
-            strict & bb & s202,
+            (a502 | b801 | c202) & rth,
+            sample | (recall & ~excl),
+            a502,
+            b801,
+            c202,
         ],
-        [0, 5, 1, 2, 2, 3],
-        default=4,
+        [0, 7, 1, 2, 3, 4, 5],
+        default=6,
     )
     e["priority"] = pr
     e = e[e["priority"] > 0].copy()
