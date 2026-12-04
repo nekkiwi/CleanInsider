@@ -138,3 +138,5 @@ dashboard/.wrangler/
 dashboard/.dev.vars*
 dashboard/.env*
 dashboard/node_modules/
+!dashboard/package.json
+!dashboard/lib/

@@ -1,0 +1,9 @@
+{
+  "name": "cleaninsider-dashboard",
+  "private": true,
+  "type": "module",
+  "description": "Private Cloudflare Pages dashboard for the CleanInsider live daemon (no build step, no dependencies)",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

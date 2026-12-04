@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
+  <title>CleanInsider - bot dashboard</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <div id="sample-ribbon" class="ribbon" role="note" hidden>
+    <strong class="ribbon-title">SYNTHETIC SAMPLE DATA</strong>
+    <span id="sample-note" class="ribbon-note"></span>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <h1>CleanInsider</h1>
+      <span id="mode-badge" class="badge neutral">mode n/a</span>
+      <span id="variant-badge" class="badge neutral" hidden></span>
+    </div>
+    <div class="age-block" aria-live="polite">
+      <span class="age-label">Data age</span>
+      <strong id="data-age" class="age-value">n/a</strong>
+      <span id="generated-at" class="age-sub">no snapshot yet</span>
+    </div>
+    <div class="actions">
+      <span id="refresh-state" class="refresh-state" aria-live="polite"></span>
+      <button id="refresh-btn" type="button" class="btn">Refresh</button>
+    </div>
+  </header>
+
+  <div id="banners" class="banners" aria-live="polite">
+    <div id="fetch-banner"></div>
+    <div id="stale-banner"></div>
+    <div id="alert-banners"></div>
+  </div>
+
+  <main id="main" class="grid">
+    <details class="card wide" id="sec-status" open>
+      <summary><h2>1. Status</h2></summary>
+      <div class="card-body" id="status-body"><p class="empty">Loading...</p></div>
+    </details>
+
+    <details class="card wide" id="sec-account" open>
+      <summary><h2>2. Account</h2></summary>
+      <div class="card-body" id="account-body"><p class="empty">Loading...</p></div>
+    </details>
+
+    <details class="card wide" id="sec-positions" open>
+      <summary><h2>3. Open positions</h2></summary>
+      <div class="card-body" id="positions-body"><p class="empty">Loading...</p></div>
+    </details>
+
+    <details class="card" id="sec-prereg" open>
+      <summary><h2>4. Pre-registered test</h2></summary>
+      <div class="card-body" id="prereg-body"><p class="empty">Loading...</p></div>
+    </details>
+
+    <details class="card" id="sec-shadow" open>
+      <summary><h2>5. Shadow variants (A / B / C)</h2></summary>
+      <div class="card-body" id="shadow-body"><p class="empty">Loading...</p></div>
+    </details>
+
+    <details class="card wide" id="sec-funnel" open>
+      <summary><h2>6. Today's funnel</h2></summary>
+      <div class="card-body" id="funnel-body"><p class="empty">Loading...</p></div>
+    </details>
+
+    <details class="card" id="sec-events" open>
+      <summary><h2>7. Recent events</h2></summary>
+      <div class="card-body" id="events-body"><p class="empty">Loading...</p></div>
+    </details>
+
+    <details class="card" id="sec-closed" open>
+      <summary><h2>8. Recent closed trades</h2></summary>
+      <div class="card-body" id="closed-body"><p class="empty">Loading...</p></div>
+    </details>
+
+    <details class="card wide" id="sec-orders" open>
+      <summary><h2>9. Open orders and alerts</h2></summary>
+      <div class="card-body" id="orders-body"><p class="empty">Loading...</p></div>
+    </details>
+  </main>
+
+  <footer class="footer">
+    <p id="footer-meta">CleanInsider v2 forward paper test dashboard. Times shown in America/New_York (ET).</p>
+  </footer>
+
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+</body>
+</html>

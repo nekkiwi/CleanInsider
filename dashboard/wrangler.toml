@@ -1,0 +1,18 @@
+# Cloudflare Pages project for the private CleanInsider dashboard.
+# Source of truth for the project's bindings (deploy/README_DASHBOARD.md).
+#
+# PUBLIC REPO: no secrets here. The KV namespace id is a placeholder that the
+# deploy workflow (.github/workflows/dashboard_deploy.yaml) replaces with the
+# GitHub secret CLOUDFLARE_KV_NAMESPACE_ID right before `wrangler pages deploy`.
+# ACCESS_TEAM_DOMAIN / ACCESS_AUD are encrypted Pages secrets set in the
+# Cloudflare dashboard (secrets are not part of this file).
+#
+# Local preview without Cloudflare:  python -m http.server -d dashboard 8765
+#   -> http://localhost:8765/public/index.html?src=../sample/snapshot.json
+name = "cleaninsider-dashboard"
+pages_build_output_dir = "./public"
+compatibility_date = "2026-12-01"
+
+[[kv_namespaces]]
+binding = "SNAPSHOTS"
+id = "__KV_NAMESPACE_ID__"
