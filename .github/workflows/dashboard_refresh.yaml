@@ -1,0 +1,70 @@
+name: Dashboard refresh (manual)
+
+# Rebuilds the private dashboard snapshot from the latest encrypted state on
+# the `live-state` branch (+ read-only Alpaca account/positions) and pushes it
+# to Workers KV. Use it when no daemon session is running (weekends, holidays,
+# or before the first session on new code). The next daemon push overwrites it.
+#
+# Read-only: never takes the lease, never writes state, never places orders.
+# PUBLIC REPO: the snapshot is written to a runner temp file and uploaded only
+# to KV; nothing account-related is printed to this log or uploaded as an
+# artifact.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dashboard-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: requirements/live.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements/live.txt
+
+      - name: Pull state, build and push snapshot
+        env:
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+          STATE_SYNC_BACKEND: git
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          PAPER_MODE: 'true'
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_KV_NAMESPACE_ID: ${{ secrets.CLOUDFLARE_KV_NAMESPACE_ID }}
+        run: |
+          work="$RUNNER_TEMP/refresh"
+          mkdir -p "$work"
+          trap 'rm -rf "$work"' EXIT
+          python - "$work/live.db" <<'EOF'
+          import sys
+          from pathlib import Path
+
+          from src.live.config import load_config
+          from src.live.state_sync import make_state_sync
+
+          cfg = load_config(Path("config/live.yaml"))
+          restored = make_state_sync(cfg.state_sync, Path(sys.argv[1])).pull()
+          print("state restored" if restored else "no state branch yet")
+          sys.exit(0 if restored else 1)
+          EOF
+          python run_live.py dashboard-snapshot --config config/live.yaml \
+            --db "$work/live.db" --broker --push --out "$work/snapshot.json"
