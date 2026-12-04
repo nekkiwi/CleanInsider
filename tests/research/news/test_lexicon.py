@@ -8,10 +8,12 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from src.research.news.lexicon import (  # noqa: E402
+    LEXICON_VERSION,
     NEG_PATTERNS,
     POS_PATTERNS,
     headline_matches,
     headline_score,
+    is_move_recap,
 )
 
 
@@ -88,7 +90,27 @@ def test_both_matched():
     assert headline_score("XYZ Beats On EPS, Lowers Guidance") == 0
 
 
-def test_fixed_inflection_coverage_is_literal():
-    # documented property of the frozen lexicon: no implicit inflections
-    assert headline_score("FDA Rejects XYZ Drug") == 0
-    assert headline_score("XYZ Recalls Vehicles") == 0
+def test_v1_inflections_and_symmetry():
+    assert headline_score("FDA Delays Decision, Rejects XYZ Filing") < 0
+    assert headline_score("XYZ Recalls Vehicles") < 0
+    assert headline_score("Citi Maintains Buy On XYZ, Raises Price Target To $50") > 0
+    assert headline_score("Citi Maintains Buy On XYZ, Lowers Price Target To $40") < 0
+    assert headline_score("XYZ Offering Ends Soon For Customers") == 0
+    assert LEXICON_VERSION == "v1"
+
+
+@pytest.mark.parametrize(
+    "title,expected",
+    [
+        ("XYZ Shares Down 11.8% After Q3 Miss", True),
+        ("XYZ Jumps 7% On Upgrade", True),
+        ("Mid-Day Movers: XYZ, ABC", True),
+        ("XYZ Raises Guidance", False),
+        ("XYZ Announces $500M Share Repurchase", False),
+        ("XYZ Stock Offering Priced", False),
+        ("Goldman Upgrades XYZ To Buy", False),
+        (None, False),
+    ],
+)
+def test_move_recap(title, expected):
+    assert is_move_recap(title) is expected

@@ -1,0 +1,28 @@
+side,pattern,n_match
+POS,beats?,260
+POS,tops,9
+POS,(raises?|raised|boosts?|lifts?) (fy\S* |full[- ]year |annual )?(guidance|outlook|forecast|dividend),22
+POS,upgrades?|upgraded,1040
+POS,"(initiates|initiated).{0,40}\b(buy|outperform|overweight)",294
+POS,(price target|pt) (raised|raises|boosted)|(raises?|raised|boosts?|lifts?) (price target|pt),2282
+POS,record (revenue|sales|quarter),8
+POS,fda approv\w*,96
+POS,"(wins|awarded|secures) .{0,30}contract",93
+POS,(buyback|repurchase),116
+POS,acquired by|to be acquired,4
+POS,special dividend,10
+NEG,miss(es|ed)?,105
+NEG,(cuts?|lowers?|lowered|slashes) (fy\S* |full[- ]year |annual )?(guidance|outlook|forecast|dividend),26
+NEG,downgrades?|downgraded,1052
+NEG,"(initiates|initiated).{0,40}\b(sell|underperform|underweight)",31
+NEG,(price target|pt) (cut|lowered|lowers)|(cuts?|lowers?|lowered|slashes) (price target|pt),2430
+NEG,"(announces|prices|pricing|proposed|files for|launches) .{0,40}offering",39
+NEG,"(fda|crl|complete response) .{0,20}(reject\w*|letter|delay\w*)",14
+NEG,recall\w*,57
+NEG,investigat\w*|subpoena\w*|probe\w*,149
+NEG,(suspends|halts) ,12
+NEG,bankruptcy|chapter 11,33
+NEG,going concern,1
+probe,probe: raises price target (not in POS),2320
+probe,probe: lowers price target,2435
+probe,probe: maintains (analyst note),4529

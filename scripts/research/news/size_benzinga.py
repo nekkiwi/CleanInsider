@@ -1,4 +1,4 @@
-"""Outcome-free sizing counts on the Benzinga archive (counts only, no returns).
+﻿"""Outcome-free sizing counts on the Benzinga archive (counts only, no returns).
 
     python scripts/research/news/size_benzinga.py [--examples 10]
 
@@ -36,11 +36,13 @@ from src.research.news.benzinga import (  # noqa: E402
     prior_news,
 )
 from src.research.news.lexicon import (  # noqa: E402
+    LEXICON_VERSION,
     NEG_PATTERNS,
     POS_PATTERNS,
     headline_matches,
+    is_move_recap,
 )
-from src.research.news.paths import data_root  # noqa: E402
+from src.research.news.paths import data_root, news_dir  # noqa: E402
 
 RESULTS = ROOT / "results" / "news"
 LO = pd.Timedelta(hours=9, minutes=30)
@@ -160,6 +162,10 @@ def main() -> None:
 
     panel = DailyPanel()
     sel, stats = drift_universe(news, panel)
+    recap = sel["title"].map(is_move_recap)
+    stats["lost_move_recap"] = int(recap.sum())
+    sel = sel[~recap].copy()
+    stats["final_ex_recap"] = len(sel)
     print("\n(b) funnel:", stats)
     pn = sel["title"].map(headline_matches)
     sel["n_pos"] = pn.str[0]
@@ -185,7 +191,7 @@ def main() -> None:
         [{"year": f"funnel:{k}", "n_headlines": v} for k, v in stats.items()]
     )
     pd.concat([tab, funnel], ignore_index=True).to_csv(
-        RESULTS / "benzinga_sizing_drift.csv", index=False
+        RESULTS / f"benzinga_sizing_drift_{LEXICON_VERSION}.csv", index=False
     )
     print("\n(b) per year, lexicon classes\n" + tab.to_string(index=False))
 
@@ -203,9 +209,13 @@ def main() -> None:
         hit = sel["title"].str.contains(rf"\b(?:{p})\b", case=False, regex=True)
         pat_rows.append({"side": "probe", "pattern": label, "n_match": int(hit.sum())})
     pat = pd.DataFrame(pat_rows)
-    pat.to_csv(RESULTS / "benzinga_sizing_lexicon_patterns.csv", index=False)
+    pat.to_csv(
+        RESULTS / f"benzinga_sizing_lexicon_patterns_{LEXICON_VERSION}.csv", index=False
+    )
     print("\nper-pattern matches in (b)\n" + pat.to_string(index=False))
 
+    out = news_dir() / "benzinga" / f"drift_universe_{LEXICON_VERSION}.parquet"
+    sel.drop(columns=["title"]).to_parquet(out)
     rng = np.random.default_rng(a.seed)
     classes = {
         "score>0": sel["score"] > 0,
