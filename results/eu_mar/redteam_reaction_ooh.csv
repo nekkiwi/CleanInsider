@@ -1,0 +1,6 @@
+pub_class,N,gap_excess_bps,T1_open_to_close_excess_bps,P1_gross_bps,P1_net_bps,share_ge_200M
+non-trading day,45,57.8,23.2,35.1,-44.3,0.24
+other,5,0.4,173.8,158.6,74.6,0.2
+pre-open same day,96,62.6,101.5,76.0,-7.0,0.16
+trading day 17:20-22:00,162,61.3,25.4,9.2,-79.1,0.1
+trading day after 22:00,30,43.0,72.1,108.9,31.2,0.13

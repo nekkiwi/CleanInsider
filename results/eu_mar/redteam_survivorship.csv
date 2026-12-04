@@ -1,0 +1,4 @@
+status,events,isins,share_main,share_first_north,share_ooh,median_value_ksek,share_value_ge_1M,median_year
+mapped_unpriced,930,291,0.438,0.208,0.268,248.005,0.152,2021.0
+priced,3861,642,0.81,0.162,0.272,346.47,0.226,2023.0
+unmapped,205,105,0.478,0.21,0.312,237.422,0.185,2020.0

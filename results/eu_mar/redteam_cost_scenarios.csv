@@ -1,0 +1,28 @@
+set,N,mean_bps,ci_lo,ci_hi,p_one_sided,hit,mean_rt_cost_bps
+P1 | pre-registered (10/25/50 one-way),338,-41.9,-99.3,18.1,0.921,0.476,84.6
+P1 | commission + AR/2 per bucket,338,11.0,-46.4,70.0,0.355,0.533,31.7
+P1 | commission + CS/2 per bucket,338,-32.6,-90.1,26.6,0.866,0.479,75.3
+P1 | commission + AR/2 bucket mean,338,-11.1,-68.5,48.1,0.647,0.509,53.8
+P1 | commission + public half-spread 5/15/30,338,-11.8,-69.1,47.5,0.655,0.506,54.5
+"P1 | public half-spread 5/15/30, TR-index proxy",338,-17.7,-75.0,41.5,0.726,0.494,60.4
+P1 | commission + AR/2 per event,338,-15.1,-73.1,44.6,0.692,0.521,57.7
+P1 | auction legs at commission only,338,32.7,-24.7,91.7,0.133,0.556,10.0
+"P1 | commission + AR/2, TR-index proxy",338,5.0,-52.3,64.1,0.432,0.527,37.7
+P2 | pre-registered (10/25/50 one-way),1177,-45.2,-72.0,-18.5,1.0,0.43,81.1
+P2 | commission + AR/2 per bucket,1177,4.6,-22.3,32.0,0.367,0.494,31.3
+P2 | commission + CS/2 per bucket,1177,-38.2,-65.1,-11.1,0.997,0.437,74.2
+P2 | commission + AR/2 bucket mean,1177,-17.0,-44.0,10.1,0.895,0.464,53.0
+P2 | commission + public half-spread 5/15/30,1177,-16.4,-43.2,10.6,0.885,0.46,52.3
+"P2 | public half-spread 5/15/30, TR-index proxy",1177,-23.5,-50.4,3.5,0.958,0.449,59.5
+P2 | commission + AR/2 per event,1177,-16.0,-43.2,11.9,0.877,0.46,51.9
+P2 | auction legs at commission only,1177,26.0,-1.2,53.3,0.029,0.517,10.0
+"P2 | commission + AR/2, TR-index proxy",1177,-2.5,-29.4,24.8,0.574,0.483,38.5
+P3 | pre-registered (10/25/50 one-way),425,-64.9,-112.1,-13.0,0.994,0.402,105.2
+P3 | commission + AR/2 per bucket,425,3.1,-43.4,55.0,0.452,0.489,37.2
+P3 | commission + CS/2 per bucket,425,-52.0,-98.8,0.0,0.978,0.407,92.3
+P3 | commission + AR/2 bucket mean,425,-24.8,-71.5,27.2,0.834,0.435,65.1
+P3 | commission + public half-spread 5/15/30,425,-26.5,-73.4,25.5,0.85,0.438,66.8
+"P3 | public half-spread 5/15/30, TR-index proxy",425,-33.7,-80.6,18.3,0.905,0.433,74.0
+P3 | commission + AR/2 per event,425,-26.9,-74.6,25.4,0.849,0.442,67.2
+P3 | auction legs at commission only,425,14.0,-32.7,65.9,0.292,0.501,26.3
+"P3 | commission + AR/2, TR-index proxy",425,-4.0,-50.6,47.8,0.563,0.464,44.3

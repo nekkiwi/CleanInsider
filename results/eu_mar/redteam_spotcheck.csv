@@ -1,0 +1,11 @@
+P,symbol,route,yahoo name,name score vs FI issuer,VWAP in day range,currency
+P2,WALL-B.ST,successor_isin,Wallenstam AB (publ),1.0,True,SEK
+P2,NCC-B.ST,figi_SS,NCC AB (publ),1.0,True,SEK
+P2,TROAX.ST,figi_SS,Troax Group AB (publ),1.0,True,SEK
+P1,CLA-B.ST,figi_SS,Cloetta AB (publ),1.0,True,SEK
+P2,VIT-B.ST,successor_isin,Vitec Software Group AB (publ),1.0,True,SEK
+P2,ALIF-B.ST,figi_SS,AddLife AB (publ),1.0,True,SEK
+P2,CIBUS.ST,figi_SS,Cibus Real Estate AB (publ),1.0,True,SEK
+P1,SECARE.ST,yahoo_isin,Swedencare AB (publ),1.0,True,SEK
+P1,WALL-B.ST,figi_SS,Wallenstam AB (publ),1.0,True,SEK
+P2,SKA-B.ST,figi_SS,Skanska AB (publ),1.0,True,SEK
