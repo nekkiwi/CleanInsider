@@ -784,6 +784,49 @@ class Store:
         rows = self._q("SELECT ts_utc FROM heartbeat WHERE component=?", (component,))
         return parse_iso(rows[0]["ts_utc"]) if rows else None
 
+    def last_heartbeat_detail(self, component: str) -> str | None:
+        rows = self._q("SELECT detail FROM heartbeat WHERE component=?", (component,))
+        return rows[0]["detail"] if rows else None
+
+    # ------------------------------------------------------------------ #
+    # read-only views for the dashboard (src/live/dashboard.py)
+    # ------------------------------------------------------------------ #
+    def equity_history(self) -> list[dict]:
+        """Every daily_equity row, oldest first."""
+        rows = self._q(
+            "SELECT day, start_equity, last_equity, high_water FROM daily_equity "
+            "ORDER BY day"
+        )
+        return [
+            {
+                "day": r["day"],
+                "start": float(r["start_equity"]),
+                "last": float(r["last_equity"]),
+                "high_water": float(r["high_water"]),
+            }
+            for r in rows
+        ]
+
+    def filing_status_counts(self, start: datetime, end: datetime) -> dict[str, int]:
+        """Filings first seen in [start, end), counted by status."""
+        rows = self._q(
+            "SELECT status, COUNT(*) AS n FROM filings WHERE seen_at>=? AND seen_at<? "
+            "GROUP BY status",
+            (iso(start), iso(end)),
+        )
+        return {str(r["status"]): int(r["n"]) for r in rows}
+
+    def orders_created_between(
+        self, start: datetime, end: datetime, purpose: str
+    ) -> list[OrderRow]:
+        rows = self._q(
+            """SELECT * FROM orders WHERE purpose=? AND COALESCE(created_at, updated_at)>=?
+               AND COALESCE(created_at, updated_at)<?
+               ORDER BY COALESCE(created_at, updated_at)""",
+            (purpose, iso(start), iso(end)),
+        )
+        return [_order(r) for r in rows]
+
     def acquire_lease(
         self, name: str, holder: str, ttl_s: float, now: datetime
     ) -> Optional[str]:

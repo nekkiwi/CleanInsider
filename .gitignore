@@ -130,3 +130,11 @@ dmypy.json
 *_key.txt
 *.key
 cleaninsider.zip
+
+# private dashboard (Cloudflare Pages): synthetic sample snapshot is tracked;
+# local wrangler state / secrets never are
+!dashboard/sample/snapshot.json
+dashboard/.wrangler/
+dashboard/.dev.vars*
+dashboard/.env*
+dashboard/node_modules/

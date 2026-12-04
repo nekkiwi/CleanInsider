@@ -8,6 +8,7 @@
   python run_live.py prereg-report [--enforce] [--trades]
   python run_live.py ab-report --a-db a.plain.db --b-db b.plain.db [--json]
   python run_live.py shadow-report [--db live.plain.db] [--variants B,C] [--json]
+  python run_live.py dashboard-snapshot [--db live.plain.db] [--out f.json] [--push]
   python run_live.py gen-state-key
   python run_live.py seal-logs --out live-logs.tar.gz.enc
   python run_live.py decrypt --in live.db --out live.plain.db
@@ -460,6 +461,52 @@ def cmd_shadow_report(cfg: LiveConfig, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_dashboard_snapshot(cfg: LiveConfig, args: argparse.Namespace) -> int:
+    """Build the private-dashboard snapshot from the local (decrypted) store,
+    exactly as the daemon does, and print / save it; ``--push`` also PUTs it
+    to Cloudflare KV (env CLOUDFLARE_API_TOKEN / _ACCOUNT_ID /
+    _KV_NAMESPACE_ID). Never fetches market data. ``--broker`` adds the live
+    account / positions (read-only, Alpaca keys from env)."""
+    from src.live.dashboard import KVPusher, build_snapshot
+
+    db = Path(args.db) if args.db else Path(cfg.storage.db_path)
+    if not db.is_file():
+        print(f"dashboard-snapshot: no such store {db}", file=sys.stderr)
+        return 2
+    store = Store(db)
+    try:
+        snap = build_snapshot(
+            cfg,
+            store,
+            MarketCalendar(),
+            datetime.now(timezone.utc),
+            broker=_broker(cfg) if args.broker else None,
+            status={"running": False, "holder": "cli"},
+            push_reason="cli",
+        )
+    finally:
+        store.close()
+    text = json.dumps(snap, indent=2)
+    if args.out:
+        Path(args.out).write_text(text, encoding="utf-8")
+        print(f"wrote {args.out}", file=sys.stderr)
+    else:
+        print(text)
+    if args.push:
+        pusher = KVPusher.from_env(timeout_s=cfg.dashboard.timeout_s)
+        if not pusher.enabled:
+            print("dashboard-snapshot: CLOUDFLARE_* env not set", file=sys.stderr)
+            return 2
+        key = f"{cfg.dashboard.key_prefix}:{cfg.variant}"
+        try:
+            pusher.put(key, json.dumps(snap, separators=(",", ":")).encode())
+        except Exception as e:  # noqa: BLE001 - message holds no URL / token
+            print(f"dashboard-snapshot: push failed: {e}", file=sys.stderr)
+            return 1
+        print(f"pushed {key}", file=sys.stderr)
+    return 0
+
+
 def cmd_gen_state_key(cfg: LiveConfig, args: argparse.Namespace) -> int:
     """Print a new STATE_ENCRYPTION_KEY. Store it as a repo secret AND in a
     password manager: without it the live-state snapshot cannot be restored."""
@@ -583,6 +630,16 @@ def build_parser() -> argparse.ArgumentParser:
     sh.add_argument("--variants", default="B,C", help="comma list, default B,C")
     sh.add_argument("--json", action="store_true", help="full JSON output")
     sh.add_argument("--trades", action="store_true", help="include per-trade rows")
+    ds = sub.add_parser(
+        "dashboard-snapshot",
+        help="build the private-dashboard snapshot JSON (optionally push to KV)",
+    )
+    ds.add_argument("--db", default=None, help="(decrypted) live.db")
+    ds.add_argument("--out", default=None, help="write JSON here (default stdout)")
+    ds.add_argument("--push", action="store_true", help="PUT it to Cloudflare KV")
+    ds.add_argument(
+        "--broker", action="store_true", help="include live account/positions"
+    )
     gk = sub.add_parser(
         "gen-state-key", help="print a new STATE_ENCRYPTION_KEY (AES-256-GCM)"
     )
@@ -602,7 +659,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--started", type=int, required=True, help="session start, unix epoch s"
     )
     # allow --config after the subcommand too
-    for sp in (r, st, k, rp, f, pr, ab, sh, gk, sl, dc, ch):
+    for sp in (r, st, k, rp, f, pr, ab, sh, ds, gk, sl, dc, ch):
         sp.add_argument("--config", default=argparse.SUPPRESS)
     return p
 
@@ -632,6 +689,7 @@ def main(argv: list[str] | None = None) -> int:
         "prereg-report": cmd_prereg_report,
         "ab-report": cmd_ab_report,
         "shadow-report": cmd_shadow_report,
+        "dashboard-snapshot": cmd_dashboard_snapshot,
         "gen-state-key": cmd_gen_state_key,
         "seal-logs": cmd_seal_logs,
         "decrypt": cmd_decrypt,

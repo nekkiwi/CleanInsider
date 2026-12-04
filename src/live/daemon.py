@@ -33,6 +33,12 @@ from src.live.control import (
     safe_id,
     set_kill,
 )
+from src.live.dashboard import (
+    AlertLog,
+    AlertRecordingNotifier,
+    DashboardPublisher,
+    build_snapshot,
+)
 from src.live.edgar_feed import FetchResult
 from src.live.execution import ExecutionEngine
 from src.live.logging_setup import STATUS_LOGGER
@@ -170,6 +176,9 @@ class LiveDaemon:
         if cfg.alerts.redact_amounts:
             # ntfy topics are public-by-name: no $ / balances / quantities
             notifier = RedactingNotifier(notifier)
+        # recent alert titles for the private dashboard (forwarded unchanged)
+        self.alert_log = AlertLog()
+        notifier = AlertRecordingNotifier(notifier, self.alert_log, clock.now)
         self.notifier = notifier
         self.clock = clock
         self.cal = cal
@@ -199,6 +208,13 @@ class LiveDaemon:
         self._lease_until: datetime | None = None
         # lease lost / state branch moved by another writer: never write again
         self._fenced = False
+        self._last_state_push: datetime | None = None
+        self._shutting_down = False
+        # private dashboard feed (Cloudflare KV); no-op without its env vars,
+        # background thread + short timeout: never blocks or breaks trading
+        self.dashboard = DashboardPublisher(
+            cfg, self._dashboard_snapshot, self.notifier, store, clock
+        )
 
     # ------------------------------------------------------------------ #
     def request_stop(self, *_: object) -> None:
@@ -299,6 +315,14 @@ class LiveDaemon:
                 )
             except ControlError as e:
                 log.error("lease release failed", extra={"error": str(e)})
+            # final dashboard snapshot (bounded wait; after the lease is gone so
+            # it can never delay the next session's start)
+            self._shutting_down = True
+            self._lease_until = None
+            try:
+                self.dashboard.flush("shutdown")
+            except Exception:  # noqa: BLE001 - informational only
+                log.warning("dashboard final push failed", exc_info=True)
         log.info("daemon stopped")
         status_log.info("daemon stopped")
 
@@ -479,6 +503,11 @@ class LiveDaemon:
             self._guard("daily_report", lambda: self.daily_report(today))
         if self._due("state_push", self.cfg.state_sync.push_interval_min * 60, now):
             self._push_state("periodic")
+        if self.dashboard.enabled:
+            if self._due("dashboard", self.cfg.dashboard.push_interval_s, now):
+                self._guard("dashboard", lambda: self.dashboard.push("periodic"))
+            else:
+                self._guard("dashboard", self.dashboard.poll)
         return 1.0 if (in_poll_window or market_active) else sched.idle_sleep_s
 
     def _status_line(self, now: datetime, in_poll_window: bool) -> None:
@@ -531,6 +560,7 @@ class LiveDaemon:
             return
         try:
             self.sync.push(self.store, reason)
+            self._last_state_push = self.clock.now()
         except StateSyncConflict as e:
             # another writer moved the state branch: never overwrite it; stop
             log.critical("state conflict; stopping", extra={"error": str(e)})
@@ -792,7 +822,31 @@ class LiveDaemon:
         self.notifier.send(alert_daily_summary(lines, day.isoformat()))
         log.info("daily report", extra={"lines": lines})
         self.store.kv_set(key, day.isoformat())
+        # fresh prereg / shadow numbers on the dashboard (deferred if busy)
+        self._guard("dashboard", lambda: self.dashboard.push("daily_report"))
         return True
+
+    def _dashboard_snapshot(self, reason: str, push_state: dict) -> dict:
+        """Read-only snapshot for the private dashboard (src/live/dashboard.py):
+        store + read-only broker account/positions; never fetches bars."""
+        return build_snapshot(
+            self.cfg,
+            self.store,
+            self.cal,
+            self.clock.now(),
+            broker=self.broker,
+            status={
+                "running": not self._shutting_down,
+                "holder": self.holder,
+                "started_at": self._started_at,
+                "lease_until": self._lease_until,
+                "last_state_push": self._last_state_push,
+                "breaker_open": self.risk.breaker.is_open(),
+            },
+            alert_log=self.alert_log,
+            push_reason=reason,
+            push_state=push_state,
+        )
 
     def _variant_line(self) -> str:
         """This instance only (no other variant's state or credentials)."""
