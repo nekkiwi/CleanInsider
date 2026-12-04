@@ -150,28 +150,43 @@ def build_events() -> pd.DataFrame:
             rows.append(rec)
             continue
 
-        def ar(a_t, a_f, b_t, b_f):
-            s = px.loc[b_t, b_f] / px.loc[a_t, a_f] - 1
-            m = spy.loc[b_t, b_f] / spy.loc[a_t, a_f] - 1
-            return s - m, s
+        def windows(t0, tP, e4, d05, d01, prefix):
+            def ar(a_t, a_f, b_t, b_f):
+                s = px.loc[b_t, b_f] / px.loc[a_t, a_f] - 1
+                m = spy.loc[b_t, b_f] / spy.loc[a_t, a_f] - 1
+                return s - m, s
 
-        W = {}
-        if sess == "PRE":
-            W["gap_ref"] = ar(tP, "close", t0, "open")
-            W["oc0"] = ar(t0, "open", t0, "close")
-            W["o_d5"] = ar(t0, "open", e4, "close")
-        elif sess == "RTH":
-            W["oc0"] = ar(t0, "open", t0, "close")
-            W["c0_d5"] = ar(t0, "close", d05, "close")
-            W["cn"] = ar(t0, "close", d01, "open")
-            W["n_d5"] = ar(d01, "open", d05, "close")
-        else:
-            W["gap"] = ar(tP, "close", t0, "open")
-            W["on"] = ar(t0, "open", t0, "close")
-            W["n_d5"] = ar(t0, "open", e4, "close")
-        for k, (a, raw) in W.items():
-            rec[f"ar_{k}"] = a
-            rec[f"r_{k}"] = raw
+            W = {}
+            if sess == "PRE":
+                W["gap_ref"] = ar(tP, "close", t0, "open")
+                W["oc0"] = ar(t0, "open", t0, "close")
+                W["o_d5"] = ar(t0, "open", e4, "close")
+            elif sess == "RTH":
+                W["oc0"] = ar(t0, "open", t0, "close")
+                W["c0_d5"] = ar(t0, "close", d05, "close")
+                W["cn"] = ar(t0, "close", d01, "open")
+                W["n_d5"] = ar(d01, "open", d05, "close")
+            else:
+                W["gap"] = ar(tP, "close", t0, "open")
+                W["on"] = ar(t0, "open", t0, "close")
+                W["n_d5"] = ar(t0, "open", e4, "close")
+            for k, (a, raw) in W.items():
+                rec[f"{prefix}ar_{k}"] = a
+                if not prefix:
+                    rec[f"r_{k}"] = raw
+
+        windows(t0, tP, e4, d05, d01, "")
+        # placebo: identical windows 20 sessions before the event (same stock)
+        try:
+            p0 = cal.sessions_before(d0, 20)[0]
+            pE = p0 if sess in ("PRE", "AH") else cal.next_trading_day(p0)
+            pt = [pd.Timestamp(p0), pd.Timestamp(cal.previous_trading_day(p0)),
+                  pd.Timestamp(cal.add_trading_days(pE, 4)), pd.Timestamp(cal.add_trading_days(p0, 5)),
+                  pd.Timestamp(cal.next_trading_day(p0))]
+            if all(t in idx for t in pt) and all(t in spy.index for t in pt):
+                windows(*pt, "pl_")
+        except Exception:
+            pass
         hist = px[px.index < t0].tail(20)
         rec["raw_close_P"] = float(px.loc[tP, "raw_close"])
         rec["med_dvol20"] = float((hist.close * hist.volume).median()) if len(hist) else np.nan
@@ -252,16 +267,20 @@ def run(ev: pd.DataFrame) -> pd.DataFrame:
         filters["amt_T1"] = lambda d: d[d.amount_pct_mcap <= terc[0]]
         filters["amt_T2"] = lambda d: d[(d.amount_pct_mcap > terc[0]) & (d.amount_pct_mcap <= terc[1])]
         filters["amt_T3"] = lambda d: d[d.amount_pct_mcap > terc[1]]
+    filters["placebo_m20"] = lambda d: d  # same events, windows shifted 20 sessions earlier
+    filters["placebo_m20_liquid"] = lambda d: d[d.liquid]
     rows = []
     for period in ["IS", "HO"]:
         for cname, cl in CLASS_SETS.items():
             for fname, f in filters.items():
                 if fname.startswith("amt_") and cname in ("MENTION", "OTHER"):
                     continue
+                if fname.startswith("placebo") and cname not in ("ANNOUNCE", "MENTION"):
+                    continue
                 for sess, wins in WINDOWS.items():
                     sub = f(ev[(ev.period == period) & ev.cls.isin(cl) & (ev.session == sess)])
                     for w in wins:
-                        col = f"ar_{w}"
+                        col = ("pl_" if fname.startswith("placebo") else "") + f"ar_{w}"
                         if col not in sub:
                             continue
                         x = sub[col]

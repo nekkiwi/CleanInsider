@@ -3,6 +3,7 @@ report_header.md / report_footer.md (verdict, limitations)."""
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -78,9 +79,9 @@ def main() -> None:
             f"Amount as % of market cap (n={len(q)}): median {100 * q.median():.1f}%, "
             f"terciles at {100 * q.quantile(1 / 3):.1f}% / {100 * q.quantile(2 / 3):.1f}%.\n"
         )
-    lab = HERE / "labels" / "accuracy.md"
+    lab = HERE / "labels" / "accuracy_summary.csv"
     if lab.exists():
-        parts.append("## 2. Classifier accuracy (hand labels)\n\n" + lab.read_text() + "\n")
+        parts.append("## 2. Classifier accuracy (hand labels)\n\n" + md(pd.read_csv(lab), 2) + "\n")
 
     parts.append(
         "## 3. Event study\n\nCell = mean bps / median bps [t, clustered by day-0 date] hit-rate n. "
@@ -115,8 +116,10 @@ def main() -> None:
     ftr = HERE / "report_footer.md"
     if ftr.exists():
         parts.append(ftr.read_text())
-    (HERE / "report.md").write_text("\n".join(parts))
-    print("report.md written")
+    text = "\n".join(parts)
+    if "--write" in sys.argv:  # only on explicit request
+        (HERE / "report.md").write_text(text)
+    print(text)
 
 
 if __name__ == "__main__":

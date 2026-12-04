@@ -1,0 +1,112 @@
+0|MENTION|1|low|routine Q3 authorization to offset comp issuance; no program news
+1|MENTION|1|high|ASR entered Jan 26, filing Feb 22: stale
+2|INCREASE|1|high|increased authorization to $15B with earnings and dividend increase
+3|MENTION|0|low|intends to resume repurchases after strategic review; no authorization shown
+4|NEW|0|high|new $150M program
+5|MENTION|1|high|Aug program, Nov earnings
+6|ASR|0|high|$240M ASR
+7|NEW|0|high|new $45M program
+8|MENTION|1|high|executed ASR, remaining authorization
+9|MENTION|1|high|Feb authorization in April earnings
+10|ASR|0|high|$400M ASR entered day before
+11|MENTION|1|high|resumed activity
+12|NEW|1|medium|completed plan, new $200M authorization, dividend up
+13|MENTION|1|high|cash flow table only
+14|NEW|0|high|$100M program
+15|ASR|0|high|new $200M authorization plus $100M ASR
+16|MENTION|1|high|December program in January earnings
+17|MENTION|1|high|cash flow only
+18|NEW|0|high|new 5% repurchase plan
+19|NEW|0|high|$100M program at annual meeting
+20|INCREASE|1|high|additional $1.0B
+21|INCREASE|0|high|additional $100M
+22|NEW|1|high|new $25M program with results
+23|ASR|0|medium|$1.5B ASRs established 2 business days earlier
+24|MENTION|1|high|March program in Nov results
+25|MENTION|1|high|August program in Nov results
+26|MENTION|1|high|2017 program in 2018 results
+27|INCREASE|0|high|increased authorization
+28|NEW|1|high|new $5B program approved today, with earnings
+29|ASR|0|high|$100M ASR
+30|INCREASE|1|low|July additional $250M plus private block repurchase from seller
+31|INCREASE|1|high|increase approved Jul 31, first announced with Q2 results
+32|NEW|0|high|new 750k share program
+33|INCREASE|1|medium|increased program to $1.5B, replaces existing
+34|MENTION|1|high|May authorization in Aug results
+35|INCREASE|1|high|additional $100M program
+36|MENTION|1|high|recently expanded program
+37|NEW|1|medium|inaugural $100M program in results release
+38|INCREASE|0|high|additional $2B
+39|MENTION|1|high|previously announced program
+40|MENTION|1|high|previously announced program
+41|MENTION|0|medium|ASR in risk factors of dividend release
+42|INCREASE|0|high|additional $2B
+43|ASR|1|medium|authorized $150M ASR plus new 25M share program
+44|INCREASE|0|high|top-off 1M shares
+45|MENTION|1|high|May program in July results
+46|NEW|0|high|new $100M program replacing prior
+47|INCREASE|0|medium|additional $300M program on top of remaining
+48|INCREASE|0|high|replenished to $500M
+49|INCREASE|0|high|additional $200M
+50|NEW|1|high|new $50M program replacing expiring
+51|MENTION|0|low|presentation citing Jul 24 authorization
+52|NEW|1|low|Jul 28 program disclosed with results
+53|MENTION|1|high|April program in July results
+54|MENTION|1|low|refers to authority in release; unclear
+55|ASR|0|high|$400M ASR
+56|ASR|0|high|$10B ASR
+57|MENTION|1|high|previously reported program
+58|MENTION|1|high|activity only
+59|MENTION|1|high|ASR pending settlement
+60|NEW|1|high|inaugural $500M program with results
+61|INCREASE|1|high|additional $1B on top of prior $750M
+62|NEW|0|medium|new $12B program alongside remaining old authorization
+63|MENTION|1|high|ASR completing, existing authorization
+64|NEW|0|high|new $150M program replacing prior
+65|INCREASE|1|high|additional $20B announced today with results
+66|INCREASE|1|high|additional $100M with results
+67|NEW|1|high|new $15B program replacing prior
+68|NEW|1|high|new $1B plan replacing prior
+69|INCREASE|0|high|additional $650M
+70|INCREASE|1|high|unit repurchase authorization increased to $1B
+71|OTHER|0|medium|recast business section, no repurchase content
+72|NEW|1|medium|authorized 100k share repurchase with results
+73|NEW|0|high|new 850k share program
+74|NEW|1|high|annual 5% buyback plan, dividend increase
+75|NEW|0|high|$500M program at capital markets day, dividend raise planned
+76|INCREASE|0|high|additional $635M
+77|NEW|0|medium|new $100M program in addition to small remaining old plan
+78|MENTION|0|high|previously announced merger ASR, litigation
+79|INCREASE|0|high|expands to $125M replacing $50M
+80|NEW|0|medium|new $200M program to follow existing one
+81|ASR|0|high|$500M ASR
+82|ASR|0|high|increase plus intended $300M ASR
+83|INCREASE|0|high|additional $2.5B
+84|ASR|1|high|$400M ASR under new $1B authorization
+85|ASR|0|high|$200M ASR
+86|INCREASE|0|high|additional $4B, dividend increase
+87|MENTION|0|low|divestiture closing; planned 2022 buybacks incl. ASR, no agreement entered
+88|MENTION|1|high|previously announced ASR
+89|MENTION|1|high|February expansion in May results
+90|INCREASE|1|high|additional $25M
+91|NEW|1|high|new $25M program replacing expiring, dividend increase
+92|NEW|1|high|new $50M program with results
+93|NEW|0|high|new 1M share program replacing prior
+94|INCREASE|1|low|Feb additional $500M first detailed in March results
+95|NEW|0|high|new $25M program
+96|NEW|0|high|$50M buyback with Q3 forecast
+97|INCREASE|1|medium|additional $350M on top of remaining
+98|INCREASE|1|high|additional $500M program, dividend increase
+99|MENTION|1|high|ASR cited as past milestone
+100|INCREASE|0|medium|additional 3M shares
+101|INCREASE|1|high|additional $30M
+102|ASR|0|high|$200M authorization incl. $100M ASR
+103|INCREASE|0|high|additional $2B
+104|MENTION|1|high|2022 program in 2023 results
+105|NEW|0|high|$10M program for 2020
+106|INCREASE|0|high|additional 200k shares
+107|INCREASE|0|high|$400M increase
+108|ASR|0|high|$300M ASR
+109|MENTION|1|high|activity and remaining authorization
+110|ASR|0|high|$25M ASR
+111|NEW|0|medium|$5M buyback announced with capital raise

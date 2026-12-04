@@ -35,7 +35,7 @@ OUT = HERE / "out"
 REP = r"(?:re-?purchase|buy-?back|buy\s+back)"
 REP_RE = re.compile(REP, re.I)
 EQUITY_RE = re.compile(
-    r"(common stock|common shares|ordinary shares|class [ab]|shares|stock|equity|units)",
+    r"(common stock|common shares|ordinary shares|class [ab]|shares?\b|stock|equity|units?\b)",
     re.I,
 )
 DEBT_RE = re.compile(r"\b(notes|debentures|bonds|preferred|loans?|warrants)\b", re.I)
@@ -61,8 +61,8 @@ MONTHS = {m: i for i, m in enumerate(
     ["january", "february", "march", "april", "may", "june", "july", "august",
      "september", "october", "november", "december"], 1)}
 DATE_RE = re.compile(
-    r"\b(on|in|during|of)\s+(january|february|march|april|may|june|july|august|september|"
-    r"october|november|december)\s+(\d{1,2},?\s+)?(20\d\d)", re.I)
+    r"\b(on|in|during|of)\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2},?\s+)?(20\d\d)", re.I)
+MONTHS.update({k[:3]: v for k, v in list(MONTHS.items())})
 
 
 def stale(s: str, file_date: str | None) -> bool:
@@ -74,8 +74,13 @@ def stale(s: str, file_date: str | None) -> bool:
     if not file_date:
         return False
     fd = pd.Timestamp(file_date)
+    # a past calendar year attached to the authorisation ("approved in 2014")
+    for m in re.finditer(r"\b(?:in|on|during|since)\b[^.;]{0,25}?\b(20\d\d)\b", s, re.I):
+        if int(m.group(1)) < fd.year - (1 if fd.month <= 1 else 0) and not re.search(
+                r"(through|until|expir|ending|end of|by)\s[^.;]{0,15}" + m.group(1), s, re.I):
+            return True
     for m in DATE_RE.finditer(s):
-        mon = MONTHS[m.group(2).lower()]
+        mon = MONTHS[m.group(2).lower()[:3]]
         yr = int(m.group(4))
         if m.group(3):
             day = int(re.sub(r"\D", "", m.group(3)))

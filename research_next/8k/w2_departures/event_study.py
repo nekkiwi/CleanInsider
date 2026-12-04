@@ -112,13 +112,23 @@ def build_windows(ev: pd.DataFrame, px: pd.DataFrame) -> pd.DataFrame:
             w["entry_to_d5"] = abn(dd["e"], "open", dd["e4"], "close")
         # pre-event drift reference (not tradable): close d-5 -> close before acceptance
         w["pre_drift_ref"] = abn(sess[i0 - 5], "close", dd["pm1"] if s != "AH" else dd["d0"], "close")
+        # own-stock placebo baseline (pre-event only, sessions i0-260..i0-20): same window
+        # shape (open->close same day; open->close 5th day) at 30 random start sessions
+        rng = np.random.default_rng(int(r.adsh.replace("-", "")) % (2**32))
+        cand = [j for j in range(max(1, i0 - 260), i0 - 20) if sess[j] in g.index and sess[j + 4] in g.index]
+        b1 = b5 = np.nan
+        if len(cand) >= 30:
+            pick = rng.choice(cand, 30, replace=False)
+            b1 = np.nanmean(np.clip([abn(sess[j], "open", sess[j], "close") for j in pick], -0.5, 0.5))
+            b5 = np.nanmean(np.clip([abn(sess[j], "open", sess[j + 4], "close") for j in pick], -0.5, 0.5))
+        base = {"entry_to_close": b1, "entry_to_d5": b5}
         for k, v in w.items():
             rows.append(
                 {
                     "adsh": r.adsh, "ticker": t, "session": s, "window": k, "abn": v,
                     "entry_idx": ie if k not in ("moc_to_d5",) else i0,
                     "hold": 5 if k.endswith("d5") else 1,
-                    "raw_px": raw_px, "mdv": mdv, "d0": dd["d0"],
+                    "raw_px": raw_px, "mdv": mdv, "d0": dd["d0"], "base": base.get(k, np.nan),
                 }
             )
     return pd.DataFrame(rows)
@@ -165,6 +175,11 @@ def summarise(d: pd.DataFrame, label: dict, cost_mult: float = 1.0) -> dict:
         short_net_t=cl_t(short_net, cl) if len(x) else np.nan,
         cost_rt_bps=2 * c.mean() if len(x) else np.nan,
     )
+    if "base" in d and d["base"].notna().any():
+        xb = (d["abn"] - d["base"]).values * 1e4
+        ok = ~np.isnan(xb)
+        out.update(base_bps=np.nanmean(d["base"].values) * 1e4, excess_vs_base_bps=xb[ok].mean(),
+                   excess_vs_base_t=cl_t(xb[ok], cl[ok]))
     CONFIGS.append({k: out[k] for k in list(label) + ["n"]} | {"cost_mult": cost_mult})
     return out
 

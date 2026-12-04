@@ -229,7 +229,7 @@ def stage_fetch(cap: int, partial: bool = False, years: str = "") -> None:
         main = [d for d in docs if d[2].upper().startswith("8-K")]
         if ex99 and ex99[0][1] not in want:
             want.append(ex99[0][1])
-        if main and main[0][1] not in want and len(want) < 2:
+        if main and main[0][1] not in want and not ex99:
             want.append(main[0][1])
         for d in want[:3]:
             if d.lower().endswith((".htm", ".html", ".txt")):

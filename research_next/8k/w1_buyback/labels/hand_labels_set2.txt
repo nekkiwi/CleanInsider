@@ -1,0 +1,49 @@
+0|INCREASE|0|medium|additional 4M shares, dividend increase
+1|MENTION|1|high|October program in December results
+2|INCREASE|1|high|additional 5M share program
+3|NEW|0|high|new 6% program
+4|NEW|0|high|2M share program
+5|ASR|1|high|$200M ASR with results
+6|MENTION|1|low|new $5M program announced after quarter end, likely earlier
+7|NEW|0|high|5% program
+8|MENTION|1|high|ASR completed
+9|MENTION|0|high|proxy circular
+10|ASR|0|high|$125M ASR
+11|NEW|0|high|new $15M program replacing prior
+12|ASR|0|high|ASR agreement tied to merger closing
+13|NEW|1|high|$300M program with results
+14|NEW|0|high|new 1M share program
+15|MENTION|1|high|activity, ASR pending
+16|ASR|1|high|$500M authorization incl. $200M ASR
+17|MENTION|1|high|2016/2018 programs
+18|INCREASE|1|low|$40M expansion after prior program completed
+19|INCREASE|1|high|additional 2M share program
+20|NEW|0|high|new $15M program replacing expiring
+21|MENTION|1|high|2021 program
+22|NEW|0|high|$150M program
+23|NEW|1|high|$95M program with results
+24|MENTION|0|high|debt offering, past ASR
+25|MENTION|0|high|annual report recast
+26|INCREASE|1|high|increase to 2.6M shares
+27|INCREASE|1|medium|additional $250M on Nov 8, results Nov 12
+28|NEW|0|high|$50M program
+29|MENTION|1|medium|recently authorized expansion
+30|MENTION|1|high|activity only
+31|NEW|1|medium|new $5M program alongside small remaining plan
+32|INCREASE|0|medium|early renewal of NCIB
+33|INCREASE|0|high|additional $528M
+34|MENTION|1|high|activity only
+35|NEW|1|high|new 400k program replacing prior
+36|MENTION|0|high|2005 program in merger closing docs
+37|NEW|0|high|new $50M program
+38|INCREASE|1|high|$500M increase
+39|ASR|0|high|$585M ASR
+40|MENTION|1|high|previously announced program
+41|ASR|1|high|intends to enter $250M ASR immediately
+42|NEW|0|high|new $30M program replacing completed one
+43|MENTION|1|high|previously announced authorization and tender
+44|NEW|0|medium|AGM approves new share repurchase program
+45|INCREASE|0|medium|authorization raised to $10B incl. remaining $2.3B
+46|MENTION|1|high|remaining availability
+47|MENTION|0|high|presentation, past ASR
+48|NEW|1|high|new $100M program, dividend increase
