@@ -241,6 +241,25 @@ class AlertsConfig(_Strict):
     redact_amounts: bool = True
 
 
+class DashboardConfig(_Strict):
+    """Private web dashboard feed (src/live/dashboard.py, dashboard/). Pushes
+    a JSON snapshot to Cloudflare Workers KV; a silent no-op unless env
+    CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_KV_NAMESPACE_ID
+    are set. Never affects trading (background thread, short timeout)."""
+
+    enabled: bool = True
+    # KV free plan: 1,000 writes/day; 300 s over a ~14.5 h day is ~175
+    push_interval_s: float = Field(300.0, ge=60.0)
+    timeout_s: float = Field(10.0, gt=0, le=30.0)
+    # KV key = "<key_prefix>:<variant>", e.g. snapshot:A
+    key_prefix: str = Field("snapshot", pattern=r"^[a-z][a-z0-9_-]{0,31}$")
+    # ntfy "dashboard push failing" after this many consecutive failures
+    # (at most once per ET day)
+    alert_after_failures: int = Field(3, ge=1)
+    max_events: int = Field(30, ge=1, le=200)
+    max_closed_trades: int = Field(50, ge=1, le=500)
+
+
 _ENV_NAME = r"^[A-Z][A-Z0-9_]{0,63}$"
 
 
@@ -290,6 +309,7 @@ class LiveConfig(_Strict):
     storage: StorageConfig = StorageConfig()
     state_sync: StateSyncConfig = StateSyncConfig()
     alerts: AlertsConfig = AlertsConfig()
+    dashboard: DashboardConfig = DashboardConfig()
 
     @model_validator(mode="after")
     def _sweep_buffer_covers_one_entry(self) -> "LiveConfig":

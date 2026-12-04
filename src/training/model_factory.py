@@ -48,8 +48,8 @@ def _make_tabpfn(seed: int):
     except ImportError as exc:  # torch not installed (e.g. CPU CI)
         raise RuntimeError(
             "TabPFN model_type requested but torch could not be imported. "
-            "TabPFN is research-only (see requirements-research.txt) and requires "
-            "a CUDA GPU. Install with: pip install -r requirements-research.txt"
+            "TabPFN is research-only (see requirements/research.txt) and requires "
+            "a CUDA GPU. Install with: pip install -r requirements/research.txt"
         ) from exc
 
     if not torch.cuda.is_available():
@@ -64,7 +64,7 @@ def _make_tabpfn(seed: int):
     except ImportError as exc:  # tabpfn not installed
         raise RuntimeError(
             "TabPFN model_type requested but tabpfn could not be imported. "
-            "Install with: pip install -r requirements-research.txt"
+            "Install with: pip install -r requirements/research.txt"
         ) from exc
 
     common = {

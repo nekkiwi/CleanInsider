@@ -1,0 +1,54 @@
+# requirements/legacy.txt -- legacy v1 pipeline (legacy/, src/alpaca, src/scrapers,
+# src/preprocess*, src/training*) plus the v2 research code (src/research).
+# The live daemon only needs requirements/live.txt.
+
+# Core data handling and requests
+pandas
+requests
+beautifulsoup4
+openpyxl
+numpy
+lxml  # Required for pandas.read_html
+pyarrow  # Required for parquet support
+
+# Financial data APIs
+yfinance
+sec-edgar-downloader
+ta  # Technical Analysis library
+
+# Machine Learning
+lightgbm
+scikit-learn
+scipy
+joblib
+
+# Alpaca Trading API (use alpaca-py, the official SDK)
+alpaca-py
+
+# Live daemon v2 (src/live): config + exchange calendar
+pydantic
+PyYAML
+exchange_calendars==4.13.4
+
+# Google Drive API
+google-api-python-client
+google-auth
+google-auth-oauthlib
+google-auth-httplib2
+
+# Testing
+pytest
+pytest-mock
+
+# Code Quality & Formatting
+black
+ruff
+
+# Progress bars
+tqdm
+
+# Environment variables
+python-dotenv
+
+# Packaging and runtime dependencies
+setuptools

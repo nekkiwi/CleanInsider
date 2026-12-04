@@ -1,0 +1,242 @@
+{
+  "schema_version": 1,
+  "sample": true,
+  "sample_note": "SYNTHETIC DEMO DATA - every ticker, person and number here is made up",
+  "generated_at": "2026-12-04T17:42:00+00:00",
+  "variant": "A",
+  "push_reason": "periodic",
+  "status": {
+    "mode": "paper",
+    "paper": true,
+    "running": true,
+    "holder": "demo-runner-0000-gha0",
+    "started_at": "2026-12-04T15:25:10+00:00",
+    "last_heartbeat": "2026-12-04T17:41:58+00:00",
+    "heartbeat_detail": "active",
+    "version": "0000000",
+    "poll_window": {"active": true, "start": "06:00", "end": "20:00"},
+    "market": {
+      "trading_day": true,
+      "regular_hours": true,
+      "extended_hours": false,
+      "session_open": "2026-12-04T14:30:00+00:00",
+      "session_close": "2026-12-04T21:00:00+00:00",
+      "next_open": "2026-12-07T14:30:00+00:00"
+    },
+    "kill_switch": {"active": false, "reason_code": null, "tripped_at": null},
+    "circuit_breaker_open": false,
+    "lease": {"holder": "demo-runner-0000-gha0", "expires_at": "2026-12-04T17:44:58+00:00"},
+    "last_state_push": "2026-12-04T17:35:10+00:00",
+    "last_daily_report": "2026-12-03",
+    "dashboard_push_interval_s": 300
+  },
+  "account": {
+    "available": true,
+    "as_of": "2026-12-04T17:42:00+00:00",
+    "equity": 101234.56,
+    "cash": 61234.56,
+    "buying_power": 162469.12,
+    "last_equity": 100980.0,
+    "day_pnl": 254.56,
+    "day_pnl_pct": 0.002521,
+    "start_date": "2026-11-20",
+    "start_equity": 100000.0,
+    "total_pnl": 1234.56,
+    "total_pnl_pct": 0.0123456,
+    "high_water": 101500.0,
+    "drawdown_pct": -0.002615,
+    "equity_history": [
+      {"day": "2026-11-20", "start": 100000.0, "last": 100000.0, "high_water": 100000.0},
+      {"day": "2026-11-23", "start": 100000.0, "last": 100120.0, "high_water": 100120.0},
+      {"day": "2026-11-24", "start": 100120.0, "last": 99870.0, "high_water": 100120.0},
+      {"day": "2026-11-25", "start": 99870.0, "last": 100410.0, "high_water": 100410.0},
+      {"day": "2026-11-27", "start": 100410.0, "last": 100380.0, "high_water": 100410.0},
+      {"day": "2026-11-30", "start": 100380.0, "last": 100900.0, "high_water": 100900.0},
+      {"day": "2026-12-01", "start": 100900.0, "last": 101500.0, "high_water": 101500.0},
+      {"day": "2026-12-02", "start": 101500.0, "last": 101100.0, "high_water": 101500.0},
+      {"day": "2026-12-03", "start": 101100.0, "last": 100980.0, "high_water": 101500.0},
+      {"day": "2026-12-04", "start": 100980.0, "last": 101234.56, "high_water": 101500.0}
+    ],
+    "vs_spy": {
+      "basis": "per closed trade, SPY over the identical holding window (pre-registered scoring)",
+      "points": [
+        {"n": 1, "exit_time": "2026-11-27T20:50:00+00:00", "symbol": "FAKE1", "cum_raw_bps": 120.0, "cum_spy_bps": 30.0, "cum_excess_bps": 90.0},
+        {"n": 2, "exit_time": "2026-12-01T16:12:00+00:00", "symbol": "FAKE2", "cum_raw_bps": 620.0, "cum_spy_bps": 55.0, "cum_excess_bps": 565.0},
+        {"n": 3, "exit_time": "2026-12-02T20:50:00+00:00", "symbol": "FAKE3", "cum_raw_bps": 410.0, "cum_spy_bps": 20.0, "cum_excess_bps": 390.0},
+        {"n": 4, "exit_time": "2026-12-03T18:01:00+00:00", "symbol": "FAKE4", "cum_raw_bps": -90.0, "cum_spy_bps": 35.0, "cum_excess_bps": -125.0}
+      ]
+    }
+  },
+  "positions": [
+    {
+      "symbol": "FAKE5",
+      "qty": 200.0,
+      "entry_price": 50.0,
+      "entry_time": "2026-12-02T15:05:00+00:00",
+      "planned_exit_date": "2026-12-09",
+      "time_exit_at": "2026-12-09T20:50:00+00:00",
+      "tp_price": 52.5,
+      "sl_price": 47.5,
+      "status": "open",
+      "protection": "protected",
+      "current_price": 51.1,
+      "market_value": 10220.0,
+      "unrealized_pnl": 220.0,
+      "unrealized_pct": 0.022,
+      "days_held": 2,
+      "days_left": 3
+    },
+    {
+      "symbol": "FAKE6",
+      "qty": 100.0,
+      "entry_price": 100.0,
+      "entry_time": "2026-12-04T16:40:00+00:00",
+      "planned_exit_date": "2026-12-11",
+      "time_exit_at": "2026-12-11T20:50:00+00:00",
+      "tp_price": 105.0,
+      "sl_price": 95.0,
+      "status": "open",
+      "protection": "unprotected",
+      "current_price": 99.2,
+      "market_value": 9920.0,
+      "unrealized_pnl": -80.0,
+      "unrealized_pct": -0.008,
+      "days_held": 0,
+      "days_left": 5
+    }
+  ],
+  "open_orders": [
+    {
+      "client_order_id": "ci2-0000000000-protect1",
+      "symbol": "FAKE5",
+      "side": "sell",
+      "purpose": "protect",
+      "qty": 200.0,
+      "limit_price": 52.5,
+      "status": "new",
+      "filled_qty": 0.0,
+      "submitted_at": "2026-12-02T15:05:30+00:00",
+      "created_at": "2026-12-02T15:05:29+00:00"
+    }
+  ],
+  "closed_trades": [
+    {"symbol": "FAKE4", "qty": 100.0, "entry_time": "2026-11-26T15:00:00+00:00", "entry_price": 80.0, "exit_time": "2026-12-03T18:01:00+00:00", "exit_price": 76.0, "exit_reason": "sl", "realized_pnl": -400.0, "return_pct": -0.05, "excess_bps": -515.0},
+    {"symbol": "FAKE3", "qty": 300.0, "entry_time": "2026-11-24T19:20:00+00:00", "entry_price": 33.0, "exit_time": "2026-12-02T20:50:00+00:00", "exit_price": 32.34, "exit_reason": "time", "realized_pnl": -198.0, "return_pct": -0.02, "excess_bps": -175.0},
+    {"symbol": "FAKE2", "qty": 120.0, "entry_time": "2026-11-25T14:45:00+00:00", "entry_price": 82.0, "exit_time": "2026-12-01T16:12:00+00:00", "exit_price": 86.1, "exit_reason": "tp", "realized_pnl": 492.0, "return_pct": 0.05, "excess_bps": 475.0},
+    {"symbol": "FAKE1", "qty": 250.0, "entry_time": "2026-11-20T17:30:00+00:00", "entry_price": 40.0, "exit_time": "2026-11-27T20:50:00+00:00", "exit_price": 40.48, "exit_reason": "time", "realized_pnl": 120.0, "return_pct": 0.012, "excess_bps": 90.0}
+  ],
+  "prereg": {
+    "available": true,
+    "cache_only": true,
+    "doc": "docs/PREREGISTRATION.md",
+    "target_n": 200,
+    "n_closed": 4,
+    "n_scored": 4,
+    "pending_data": 0,
+    "mean_bps": -31.25,
+    "sd_bps": 410.2,
+    "t": -0.15,
+    "status": "continue",
+    "next_look": 40,
+    "next_boundary_bps": -41.0,
+    "stopped_at": null,
+    "passed": null,
+    "stop_reason": null,
+    "looks": [
+      {"n": 40, "boundary_bps": -41.0},
+      {"n": 80, "boundary_bps": -18.0},
+      {"n": 120, "boundary_bps": -9.0},
+      {"n": 160, "boundary_bps": -3.0},
+      {"n": 200, "boundary_bps": 1.0}
+    ],
+    "cum_mean_bps": [
+      {"n": 1, "mean_bps": 90.0},
+      {"n": 2, "mean_bps": 282.5},
+      {"n": 3, "mean_bps": 130.0},
+      {"n": 4, "mean_bps": -31.25}
+    ],
+    "signals_eligible": 6,
+    "signals_filled": 6,
+    "n_shortfall": 5,
+    "implementation": {
+      "n_trades": 6,
+      "active": false,
+      "min_trades": 30,
+      "fill_rate": 1.0,
+      "min_fill_rate": 0.7,
+      "median_shortfall_bps": 4.2,
+      "max_median_shortfall_bps": 15.0,
+      "halt": false,
+      "reasons": []
+    },
+    "summary": [
+      "prereg: N=4 closed (0 awaiting data) mean -31.2 bps sd 410.2 t -0.15",
+      "prereg fill rate: 100% (6/6); median shortfall +4.2 bps (n=5)",
+      "prereg sequential: continue; next look N=40; implementation: inactive until 30 trades"
+    ]
+  },
+  "shadow": {
+    "available": true,
+    "cache_only": true,
+    "n_a_closed": 4,
+    "n_scored": 3,
+    "pending": 1,
+    "a_open": 2,
+    "a_mean_bps": 130.0,
+    "calibration": {"n": 3, "reason_match": 1.0, "mean_abs_bps": 2.1, "bias_bps": -1.4, "unreliable": false, "min_trades": 30, "max_bias_bps": 15.0},
+    "variants": [
+      {
+        "variant": "B", "take_profit": 0.04, "stop_loss": -0.04, "doc": "docs/PREREGISTRATION_B.md",
+        "n": 3, "mean_bps": 110.0, "sd_bps": 300.0, "median_bps": 90.0, "hit_rate": 0.667,
+        "exit_mix": {"tp": 1, "time": 2},
+        "sequential": {"n": 3, "next_look": 40, "stopped_at": null, "mean_at_stop_bps": null, "boundary_bps": null, "passed": null, "t_at_200": null},
+        "paired_n": 3, "paired_mean_bps": -20.0, "paired_sd_bps": 40.0, "paired_t": -0.87,
+        "paired_looks": [], "paired_next_look": 50, "paired_decision": "continue"
+      },
+      {
+        "variant": "C", "take_profit": 0.04, "stop_loss": -0.03, "doc": "docs/PREREGISTRATION_C.md",
+        "n": 3, "mean_bps": 125.0, "sd_bps": 280.0, "median_bps": 90.0, "hit_rate": 0.667,
+        "exit_mix": {"tp": 1, "sl": 1, "time": 1},
+        "sequential": {"n": 3, "next_look": 40, "stopped_at": null, "mean_at_stop_bps": null, "boundary_bps": null, "passed": null, "t_at_200": null},
+        "paired_n": 3, "paired_mean_bps": -5.0, "paired_sd_bps": 60.0, "paired_t": -0.14,
+        "paired_looks": [], "paired_next_look": 50, "paired_decision": "continue"
+      }
+    ],
+    "summary": [
+      "shadow on A fills: N=3 scored of 4 closed A trades (1 awaiting data, 2 A open); A actual mean +130.0 bps"
+    ]
+  },
+  "funnel": {
+    "today": {
+      "day": "2026-12-04", "filings_seen": 412, "filings_ignored": 371, "parse_errors": 1,
+      "form4_purchases": 40, "rule_passes": 2, "skipped": 38,
+      "entries_submitted": 1, "entries_filled": 1, "entries_cancelled": 0,
+      "skip_reasons": {"role": 21, "universe_price": 6, "universe_dollar_volume": 5, "value": 3, "session": 2, "cooldown": 1}
+    },
+    "days": [
+      {"day": "2026-11-28", "filings_seen": 0, "filings_ignored": 0, "parse_errors": 0, "form4_purchases": 0, "rule_passes": 0, "skipped": 0, "entries_submitted": 0, "entries_filled": 0, "entries_cancelled": 0, "skip_reasons": {}},
+      {"day": "2026-11-29", "filings_seen": 0, "filings_ignored": 0, "parse_errors": 0, "form4_purchases": 0, "rule_passes": 0, "skipped": 0, "entries_submitted": 0, "entries_filled": 0, "entries_cancelled": 0, "skip_reasons": {}},
+      {"day": "2026-11-30", "filings_seen": 520, "filings_ignored": 470, "parse_errors": 0, "form4_purchases": 50, "rule_passes": 1, "skipped": 49, "entries_submitted": 1, "entries_filled": 1, "entries_cancelled": 0, "skip_reasons": {"role": 30, "universe_price": 10, "value": 9}},
+      {"day": "2026-12-01", "filings_seen": 480, "filings_ignored": 440, "parse_errors": 2, "form4_purchases": 38, "rule_passes": 2, "skipped": 36, "entries_submitted": 2, "entries_filled": 1, "entries_cancelled": 1, "skip_reasons": {"role": 20, "universe_dollar_volume": 9, "session": 7}},
+      {"day": "2026-12-02", "filings_seen": 455, "filings_ignored": 410, "parse_errors": 0, "form4_purchases": 45, "rule_passes": 1, "skipped": 44, "entries_submitted": 1, "entries_filled": 1, "entries_cancelled": 0, "skip_reasons": {"role": 28, "value": 16}},
+      {"day": "2026-12-03", "filings_seen": 390, "filings_ignored": 360, "parse_errors": 0, "form4_purchases": 30, "rule_passes": 0, "skipped": 30, "entries_submitted": 0, "entries_filled": 0, "entries_cancelled": 0, "skip_reasons": {"role": 18, "universe_price": 12}},
+      {"day": "2026-12-04", "filings_seen": 412, "filings_ignored": 371, "parse_errors": 1, "form4_purchases": 40, "rule_passes": 2, "skipped": 38, "entries_submitted": 1, "entries_filled": 1, "entries_cancelled": 0, "skip_reasons": {"role": 21, "universe_price": 6, "universe_dollar_volume": 5, "value": 3, "session": 2, "cooldown": 1}}
+    ],
+    "week": {
+      "day": "7d", "filings_seen": 2257, "filings_ignored": 2051, "parse_errors": 3,
+      "form4_purchases": 203, "rule_passes": 6, "skipped": 197,
+      "entries_submitted": 5, "entries_filled": 4, "entries_cancelled": 1,
+      "skip_reasons": {"role": 117, "universe_price": 28, "universe_dollar_volume": 14, "value": 28, "session": 9, "cooldown": 1}
+    }
+  },
+  "events": [
+    {"accession": "0000000000-26-000002", "ticker": "FAKE6", "owner": "Sample Person B", "roles": ["CEO"], "value": 250000.0, "accepted_at": "2026-12-04T16:38:12+00:00", "decided_at": "2026-12-04T16:38:30+00:00", "accepted": true, "status": "submitted", "reasons": [], "cluster": 1},
+    {"accession": "0000000000-26-000001", "ticker": "DEMO2", "owner": "Sample Person C", "roles": ["DIR"], "value": 40000.0, "accepted_at": "2026-12-04T15:10:00+00:00", "decided_at": "2026-12-04T15:10:20+00:00", "accepted": false, "status": "skipped", "reasons": ["role"], "cluster": 1}
+  ],
+  "alerts": [
+    {"ts": "2026-12-04T16:39:01+00:00", "severity": "info", "title": "FILL BUY 100 FAKE6 @ 100.00", "tags": ["fill", "buy"]},
+    {"ts": "2026-12-04T16:38:31+00:00", "severity": "info", "title": "SIGNAL FAKE6", "tags": ["signal"]},
+    {"ts": "2026-12-04T15:25:40+00:00", "severity": "low", "title": "Daemon started (PAPER)", "tags": ["start"]}
+  ],
+  "dashboard": {"last_push_ok": "2026-12-04T17:37:00+00:00", "consecutive_failures": 0}
+}

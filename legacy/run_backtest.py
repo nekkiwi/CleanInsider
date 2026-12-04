@@ -11,8 +11,8 @@ Outputs ``results/{model_type}_Backtest_Metrics.xlsx`` and prints the best
 PASSING strategy by net portfolio Sharpe.
 
 Usage:
-    python run_backtest.py
-    python run_backtest.py --model-type LightGBM
+    python legacy/run_backtest.py
+    python legacy/run_backtest.py --model-type LightGBM
 """
 
 import argparse
@@ -21,6 +21,9 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+# Repo root on sys.path so `src` resolves when run as `python legacy/<script>.py`.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src import config
 from src.training import strategy_selector
@@ -73,7 +76,7 @@ def main() -> int:
 
     if not models_base_path.exists():
         print(f"[ERROR] Models directory not found: {models_base_path}")
-        print("        Train models first (python train_walk_forward.py).")
+        print("        Train models first (python legacy/train_walk_forward.py).")
         return 1
     if not test_features_path.exists():
         print(f"[ERROR] Test feature set not found: {test_features_path}")

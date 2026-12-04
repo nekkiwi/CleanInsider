@@ -309,7 +309,7 @@ Cron it daily and copy `backups/` off the box.
 cd "C:\path\to\CleanInsider"
 py -3.12 -m venv .venv            # 3.12 or 3.13
 .venv\Scripts\Activate.ps1
-pip install -r requirements-live.txt
+pip install -r requirements/live.txt
 # create .env in the repo root (see "Secrets")
 python run_live.py status --config config\live.yaml
 python run_live.py run --config config\live.yaml
@@ -384,6 +384,7 @@ who knows its name. The daemon is hardened for that:
 | Actions job log | coarse lines only: `live.status` (started / heartbeat counts / stopped), WARNING+ as static templates, exception **types** | arguments, extra fields and tracebacks never reach stdout/stderr; the SEC UA and ntfy server/topic are `::add-mask::`ed (repo secrets are masked by GitHub) |
 | Actions artifact | `live-logs.tar.gz.enc` (full JSON logs) | sealed with the same key (`run_live.py seal-logs`); nothing is uploaded if sealing fails |
 | ntfy | alerts | `alerts.redact_amounts: true` (default): `$` amounts, equity/cash/P&L, quantities → `***`; percentages, returns, counts, prices and symbols stay |
+| Cloudflare Workers KV (optional dashboard) | snapshot JSON (status, account, positions, trades, prereg/shadow stats, funnel, alert titles) | **not in GitHub at all**: your private KV namespace, served only behind Cloudflare Access + the function's own JWT check; no credentials in it. See `deploy/README_DASHBOARD.md` |
 
 **Repo secrets to set** (Settings → Secrets and variables → Actions):
 
@@ -395,7 +396,9 @@ who knows its name. The daemon is hardened for that:
 | `SEC_USER_AGENT` | `"CleanInsider <contact e-mail>"` (SEC requires a real contact) |
 | `STATE_ENCRYPTION_KEY` | output of `python run_live.py gen-state-key` |
 
-Optional: `NTFY_SERVER`, `NTFY_TOKEN`.
+Optional: `NTFY_SERVER`, `NTFY_TOKEN`; for the private web dashboard
+`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_KV_NAMESPACE_ID`
+(`deploy/README_DASHBOARD.md`; without them the daemon skips the dashboard push).
 
 Key handling:
 - Generate once: `python run_live.py gen-state-key`. Store it as the repo secret

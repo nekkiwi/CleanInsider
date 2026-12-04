@@ -5,7 +5,7 @@ fundamental features.
 
 Optional/occasional step: SEC fundamentals are quarterly and the feature is
 "most recent annual statement", so being a quarter or two behind is tolerable.
-Requires the optional `secfsdstools` package (not in requirements.txt):
+Requires the optional `secfsdstools` package (not in requirements/legacy.txt):
 
     pip install secfsdstools
     python -m src.scrapers.feature_scraper.download_sec_data

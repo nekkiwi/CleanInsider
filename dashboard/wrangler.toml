@@ -1,0 +1,28 @@
+# Cloudflare Pages project for the private CleanInsider dashboard.
+# Source of truth for the project's bindings (deploy/README_DASHBOARD.md).
+#
+# PUBLIC REPO: no secrets here. The KV namespace id is a placeholder that the
+# deploy workflow (.github/workflows/dashboard_deploy.yaml) replaces with the
+# GitHub secret CLOUDFLARE_KV_NAMESPACE_ID right before `wrangler pages deploy`.
+# ACCESS_TEAM / ACCESS_AUDIENCES live here as plain [vars]: with this file
+# present it is the project's source of truth, and dashboard-set text vars are
+# dropped on deploy. Neither is a credential: the team domain appears in every
+# Access login redirect, and the AUD tag only names the Access application
+# (it is inside every Access JWT). Forging a token needs Cloudflare's private
+# signing key, which lib/access.js verifies against the team's public certs.
+#
+# Local preview without Cloudflare:  python -m http.server -d dashboard 8765
+#   -> http://localhost:8765/public/index.html?src=../sample/snapshot.json
+name = "cleaninsider-dashboard"
+pages_build_output_dir = "./public"
+compatibility_date = "2026-12-01"
+
+[vars]
+# Access app protecting cleaninsider-dashboard.pages.dev (production).
+# Preview URLs are not used for data; add their app's AUD comma-separated if needed.
+ACCESS_TEAM = "patient-moon-6d03"
+ACCESS_AUDIENCES = "cabfce0cdb9054d58f326533eeb8cadac005629d14c8229389b551e1af840e80"
+
+[[kv_namespaces]]
+binding = "SNAPSHOTS"
+id = "__KV_NAMESPACE_ID__"

@@ -10,8 +10,8 @@ Exit code is non-zero when any checked artifact is older than --max-stale-days,
 so it can fail a CI job.
 
 Usage:
-    python scripts/check_data_freshness.py
-    python scripts/check_data_freshness.py --max-stale-days 30
+    python legacy/scripts/check_data_freshness.py
+    python legacy/scripts/check_data_freshness.py --max-stale-days 30
 """
 
 import argparse
@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pandas as pd
 
-project_root = Path(__file__).resolve().parent.parent
+project_root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(project_root))
 
 from src import config  # noqa: E402

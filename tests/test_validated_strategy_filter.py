@@ -24,7 +24,7 @@ import pytest
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from run_inference import apply_validated_strategy_filter  # noqa: E402
+from legacy.run_inference import apply_validated_strategy_filter  # noqa: E402
 from src import config  # noqa: E402
 from src.alpaca.trading_client import AlpacaTradingClient  # noqa: E402
 
