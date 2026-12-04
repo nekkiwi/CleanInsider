@@ -2,7 +2,17 @@
 
 Pre-registration: `docs/PREREG_NEWS.md` (commit 2d51357, written before any return below was computed). Code: `scripts/research/news/run_news_test.py`, `src/research/news/stats.py`. Aggregates: `results/news/test_*.csv`.
 
-> **The verdict section of this report will be reviewed by a red team.** Numbers are produced mechanically by the script; the verdict follows section 4 of the prereg with no discretion.
+> **Final verdict (after red team): NO-GO.** No hypothesis passes Holm (smallest
+> Holm p 0.21). H2 (Benzinga headline drift) is a clean null: negative net in every
+> cell, H2a holdout -6 bps (t -0.19, n 1,962). H1 (prior news as an insider filter) is
+> under-powered rather than disproven: H1a holdout D1-D0 -82 bps (t -2.08, n 342/2,128)
+> but the discovery sign is +98 bps (driven by 2020). The red team found no bug and
+> re-derived all 7 numbers. Only lead (post hoc, not a test): "8-K by the issuer in the
+> prior 72 h hurts the insider signal" is negative in every year except 2016–17 and
+> 2020; testing it needs a new pre-registration on forward data.
+>
+> Numbers are produced mechanically by the script; the verdict follows section 4 of
+> the prereg with no discretion. The red-team section is at the end.
 
 ## 0. Sanity reproduction (burned number, not a test)
 
@@ -255,3 +265,26 @@ Bps per trade; `mean` = outcome (H1 net excess, H2 net), `x2` = costs x2.
   holds forward. The live daemon's paper fills from 2026-12 onward give that test
   for free if the 8-K flag is logged with each event. The headline-drift idea (H2)
   has no support at all and should not be revived on this lexicon.
+
+## Red team (2026-12-04)
+
+Independent re-run of `build_h1` / `h1_flags` / `build_h2` reproduces every family
+number exactly. No bug found that changes a number or the verdict. Items below marked
+EXPLORATORY are outside the pre-registered family and cannot turn the verdict into GO.
+
+| # | Attack | Verdict |
+|---|---|---|
+| 1 | Timestamp leakage | OK. H2 stamps all minute-floored ET (0 % non-zero seconds); entry window starts exactly t+5 min ET (bars UTC->ET, request window DST-aware). Unsigned \|abn 1-min\| curve on the 7.8k signed H2 headlines (stamps >= 11:00) peaks at k = -1..-2 in DST and EST months alike and in 2016-2018; no bump at k = +-60 (no DST hour error). 2019-2020 curves are flat (weak headlines, 2020 noise), never peaking after the stamp. 8-K/Benzinga H1 windows use `p < floor_minute(a)` correctly. 4 H2 trades on early-close days, none after 12:50. |
+| 2 | Survivorship / selection | Minor, as declared. 14 % of H2 trades are on tickers no longer in Alpaca's active asset list (delisted names are in). 27,489 headlines (1,685 tickers) lost as "not in store". H1c covered vs not-covered events have similar net excess (9.3 vs -0.3 bps) and 8-K-news shares (0.146 vs 0.132): no sign that the coverage rule biases the D=0 group. |
+| 3 | Ticker mapping | OK. 60 random H2 headlines checked by eye (company in title vs ticker): 60/60 correct. 30 random H1a D=1 8-K matches: primary-document names agree with the ticker 30/30. 43 CIKs carry >1 ticker (renames, e.g. HCP/PEAK/DOC, VRX/BHC) and 23 tickers >1 CIK (reuse); H1a/b key on the Form 4 issuer CIK, so both are handled. |
+| 4 | Roundups / duplicates / overlap | 47.5 % of rows are flagged by syndication (>= 2 tickers, same title, +-30 min), only 0.25 % by template. 2-ticker titles include real company news (M&A, partnerships), so H1c undercounts news slightly. EXPLORATORY: counting 2-ticker (or <= 3-ticker) non-template titles as news flips only 14 (21) events and leaves H1c at -37 / +130 bps (disc / HO), versus -55 / +134. No ticker-day duplicates in H2. 12 % of H2 h5 trades overlap a same-ticker trade within 5 days. Clustering by ticker, by 10/20-day blocks or two-way (block x ticker) moves holdout \|t\| by <= 0.4 and changes no conclusion (largest H1 holdout \|t\| 2.36, still Holm p > 0.05). |
+| 5 | Statistics | OK. Hand CR0/CR1 matches `stats.py` (H2a HO t -0.194 / -0.192); Holm re-computed by hand. D1-D0 sign, one-sided direction for short cells (y = side x excess), net excess = gross - c_in - c_out - spy_ret (as the latency study), entry x day factor vs adjusted-close exit are all correct. 1 % winsorising changes no sign in the holdout. |
+| 6 | Multiple testing / order | OK. Prereg 2d51357 (18:36) precedes the H2 VWAP bar cache (first file 18:43) and the run; reflog linear, no amend; prereg, lexicon, Benzinga loader and sizing script unchanged since. No pre-prereg script computes signed returns (spot-checks use \|abn\| only). Caveat: H1 reuses the burned latency sample (declared). |
+| 7 | Power | Holdout SEs: H1a 39, H1b 67, H1c 90, H2a 33, H2b 60, H2c 5, H2d 8 bps. MDE at 80 % power (first Holm step, alpha 0.05/7): H1a 139, H1b 236, H1c 317, H2a 108, H2b 199, H2c 18, H2d 28 bps. The H1 tests and H2a/H2b could not detect their own economic bars (50 / 25 bps). Classification per section 4 is still mechanical and correct: H1a fails the INCONCLUSIVE bar on sign (+98 disc, -82 HO), H2a on \|t\| (-0.19). |
+| 8 | Other | H1a's discovery sign rests on 2020 (D1-D0 +483 bps; 70 D=1 events). EXPLORATORY: per year, D1-D0 is negative in 2018-2019 and in every holdout year 2021-2026 (-9 to -218 bps); pooled ex-2020 H1a -56 bps (t -1.97), H1b -106 bps (t -2.25). This is a post-hoc pattern, not a test. H2 is negative in 2019 and 2020 apart and ex-2020 (H2a -4.7, H2b -14.5 bps); gross long H2 is only +5..+9 bps, so the cost model and the zero borrow fee do not matter. 8-Ks filed just after a Form 4 for news already wired (e.g. 16:05 release, 16:10 Form 4, 16:15 8-K) count as D=0, which dilutes H1 toward zero. |
+
+**NO-GO stands.** H2 is a clean null; its pooled 95 % CI for H2a is [-43, +28] bps and
+H2c is significantly negative. H1 is under-powered (pooled H1a CI [-73, +80] bps), so it
+is "no evidence", not "no effect". The only lead is the post-hoc "recent 8-K hurts"
+pattern. It needs a new pre-registration on forward data (log the 8-K 72 h flag with
+every live event), as section 6 already says.
