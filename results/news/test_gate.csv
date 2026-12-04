@@ -1,0 +1,8 @@
+id,holm_p_lt_05,same_sign_discovery,economic_size,x2_cost_positive,pass
+H1a,False,False,True,,False
+H1b,False,False,True,,False
+H1c,False,False,True,,False
+H2a,False,True,False,False,False
+H2b,False,True,False,False,False
+H2c,False,True,False,False,False
+H2d,False,True,False,False,False
