@@ -109,6 +109,17 @@ NATURE_MAP = {
     "interntransaktion - förvärv": "INTERNAL_IN",
     "interntransaktion – avyttring": "INTERNAL_OUT",
     "interntransaktion - avyttring": "INTERNAL_OUT",
+    "koncernintern överföring ökning": "INTERNAL_IN",
+    "koncernintern överföring förvärv": "INTERNAL_IN",
+    "koncernintern överföring minskning": "INTERNAL_OUT",
+    "koncernintern överföring avyttring": "INTERNAL_OUT",
+    "arv mottagen": "INHERITANCE_IN",
+    "fusion ökning": "MERGER_IN",
+    "fusion minskning": "MERGER_OUT",
+    "fission ökning": "DEMERGER_IN",
+    "fission minskning": "DEMERGER_OUT",
+    "bodelning ökning": "MARITAL_SPLIT_IN",
+    "bodelning minskning": "MARITAL_SPLIT_OUT",
 }
 
 # --- role classification -------------------------------------------------------
@@ -152,7 +163,7 @@ DEPUTY_RE = re.compile(
     re.I,
 )
 SUBSIDIARY_RE = re.compile(
-    r"dotterbolag|subsidiary|affärsområde|division|business\s+unit"
+    r"dotterbolag|subsidiary|affärsområde|division|business\s+unit|region|brand"
     r"|sekreterare|assistent"
     rf"|{_W}(?:i|in)\s+the{_E}"
     rf"|{_W}(?:sverige|sweden|norge|norway|danmark|denmark|finland|tyskland"
