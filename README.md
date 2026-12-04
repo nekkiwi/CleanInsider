@@ -156,8 +156,9 @@ python run_live.py shadow-report [--variants B,C]    # shadow variants and paire
 | `docs/` | Pre-registrations (A, B, C), rebuild plan and audit |
 | `results/` | Research reports and summary tables |
 | `deploy/README_LIVE.md` | Operator guide |
+| `requirements/` | `live.txt` (pinned daemon runtime), `live-dev.txt` (test and lint tooling), `legacy.txt` (research and legacy v1), `research.txt` (TabPFN / torch, GPU only) |
 | `tests/live/`, `tests/research/` | Daemon and research tests (offline, with fakes and fixtures) |
-| Legacy v1 | `scrape_data.py`, `train_walk_forward.py`, `run_*.py` (except `run_live.py`), `evaluate_strategies.py`, `src/alpaca/`, `src/scrapers/`, `src/preprocess*`, `src/training*`, `src/config.py`, `src/scrape_*.py`, `scripts/{prepare_deploy,upload_models_to_drive,check_data_freshness}.py`, `docs/DATA_REFRESH.md`, `deploy/model_*`, top-level `tests/test_*.py`. See [Research history](#research-history) |
+| `legacy/` | Legacy v1 entry points and scripts. Its library code is in `src/alpaca/`, `src/scrapers/`, `src/preprocess*`, `src/training*`, `src/scrape_*.py` and `src/config.py`, its models in `deploy/model_*`, and its tests are the top-level `tests/test_*.py`. See [legacy/README.md](legacy/README.md) and [Research history](#research-history) |
 
 ## Quick start
 
@@ -166,8 +167,8 @@ root.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate        # Windows: .venv\Scripts\Activate.ps1
-pip install -r requirements-live.txt -r requirements-live-dev.txt   # daemon + test tooling
-pip install -r requirements.txt                          # research and legacy code (needed for the full test suite)
+pip install -r requirements/live.txt -r requirements/live-dev.txt   # daemon + test tooling
+pip install -r requirements/legacy.txt                   # research and legacy code (needed for the full test suite)
 ```
 
 Secrets come from the environment or a git-ignored `.env`. They never go in YAML.

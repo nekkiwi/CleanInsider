@@ -31,7 +31,8 @@ parameters or stop rule while the test runs** — `tests/live/test_prereg.py` pi
 | `deploy/README_LIVE.md` | operator guide: VPS/Docker, Windows, GitHub Actions mode, control plane, monitoring |
 | `docs/` | `REBUILD_PLAN.md` (why v2, phases), `PREREGISTRATION.md` (frozen spec), `PREREGISTRATION_B.md` / `_C.md` (shadow variants) |
 | `results/` | v2 evidence: `latency_study.md`, `latency_verdict.md`, `skeptic_report.md`, `ml/tabpfn_challenger.md`, `tpsl_grid.md` (+ CSV tables) |
-| legacy v1 | `scrape_data.py`, `train_walk_forward.py`, `run_inference.py`, `run_backtest.py`, `run_reconcile.py`, `run_robustness.py`, `evaluate_strategies.py`, `src/alpaca/`, `src/scrapers/`, `src/preprocess*`, `src/training*`, `src/scrape_*.py`, `src/config.py`, `scripts/{prepare_deploy,upload_models_to_drive,check_data_freshness}.py`, `docs/DATA_REFRESH.md`, `deploy/model_*`, top-level `tests/test_*.py` — kept for reference (tests still run in CI), **not** the live system |
+| `requirements/` | `live.txt` (pinned daemon runtime: Docker + live workflows), `live-dev.txt` (pinned test/lint tooling), `legacy.txt` (v1 + research; CI installs all three), `research.txt` (torch/TabPFN, GPU only). `tests/test_repo_layout.py` checks every path the workflows / Dockerfile reference |
+| legacy v1 | entry points in `legacy/` (`scrape_data.py`, `train_walk_forward.py`, `run_inference.py`, `run_backtest.py`, `run_reconcile.py`, `run_robustness.py`, `evaluate_strategies.py`) and `legacy/scripts/` (`prepare_deploy.py`, `upload_models_to_drive.py`, `check_data_freshness.py`); library code `src/alpaca/`, `src/scrapers/`, `src/preprocess*`, `src/training*`, `src/scrape_*.py`, `src/config.py`; `docs/DATA_REFRESH.md`, `deploy/model_*`, top-level `tests/test_*.py` — kept for reference (tests still run in CI), **not** the live system. Never put v1 entry points back in the root |
 
 ## Commands (Windows, PowerShell, repo root; `.venv` is Python 3.13)
 
@@ -39,10 +40,12 @@ parameters or stop rule while the test runs** — `tests/live/test_prereg.py` pi
 .venv\Scripts\python.exe -m pytest tests -q -m "not slow and not integration"   # CI suite
 .venv\Scripts\python.exe -m pytest tests/live/test_replay_parity.py -m slow     # needs data/
 ruff check <files>; black <files>          # line length 88 (pyproject.toml)
+pip install -r requirements/legacy.txt -r requirements/live.txt -r requirements/live-dev.txt   # as CI
 
 python run_live.py run --config config/live.yaml          # daemon (paper by default)
 python run_live.py status | prereg-report | reset-kill-switch --by <name> | flatten --yes-i-really-mean-it
 python -m src.research.live_parity [--basis vwap]          # live vs research event parity
+python legacy/<script>.py --help                           # v1 entry points (sys.path shim to repo root)
 ```
 
 Always run from the repo root so `src` resolves (tests add the root to `sys.path`).
