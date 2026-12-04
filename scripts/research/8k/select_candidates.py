@@ -119,7 +119,12 @@ def merge() -> None:
     for col in ("efts_queries", "efts_docs", "efts_file_types", "efts_items"):
         ev[col] = ev[col].fillna("")
     ev["is_bb_candidate"] = ev["efts_queries"].ne("")
-    ev.to_parquet(fp, index=False)
+    broad = data_dir() / "efts_hits_broad.parquet"
+    frame = set(pd.read_parquet(broad)["adsh"]) if broad.exists() else set()
+    ev["efts_broad_frame"] = ev["accession"].isin(frame)
+    tmp = fp.with_suffix(".tmp")
+    ev.to_parquet(tmp, index=False)
+    tmp.replace(fp)
     logging.info(
         "merged: %d accessions with hits (%d EFTS accessions unmatched in index)",
         int(ev["is_bb_candidate"].sum()),

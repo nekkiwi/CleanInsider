@@ -25,6 +25,10 @@ form              str     "8-K" or "8-K/A"
 is_amendment      bool    form == "8-K/A" (never triggers, PREREG §2)
 filing_date       date    EDGAR filing date
 acceptance_dt     ts[ET]  EDGAR acceptance, to the second, America/New_York
+acceptance_raw    str     submissions ``acceptanceDateTime`` as published: genuine UTC
+                          (verified on 88 filing headers 2016-2026 incl. DST-switch
+                          weeks, ``verify_acceptance.py``; every fetched body header
+                          is re-checked by ``describe.py``)
 items             str     comma list of item codes as EDGAR lists them ("5.02,9.01")
 primary_doc       str     primary document filename
 ticker            str     point-in-time ticker (PREREG §2), None if unmapped
@@ -33,18 +37,23 @@ ticker_reuse      bool    ticker maps to >= 2 issuer CIKs within +-1 year (drop)
 close_prior       float   last raw close strictly before the acceptance date
 adv20             float   median raw close x volume, last 20 sessions before the
                           acceptance date (>= 15 valid sessions, else NaN)
+has_prior_bar     bool    ticker has a raw daily bar on the last session before the
+                          acceptance date (PREREG §2 data guard)
 liquid            bool    close_prior >= 5 and adv20 >= 1M
 liquid_strict     bool    close_prior >= 10 and adv20 >= 5M
 session           str     "pre" | "rth" | "ah" | "overnight" (PREREG §2 sessions)
 excl_flags        str     comma list of global-exclusion items present (1.03, 2.01,
                           3.01, 5.01), "" if none
-excluded          bool    excl_flags != "" or ticker missing or ticker_reuse
+excluded          bool    excl_flags != "" or ticker missing or ticker_reuse or
+                          not has_prior_bar
 is_502            bool    items contain 5.02
 is_bb_candidate   bool    accession hit by the EFTS buyback query set
 efts_queries      str     "|"-joined query labels that hit the accession
 efts_docs         str     "|"-joined matched document filenames
 efts_file_types   str     "|"-joined matched document file types (8-K, EX-99.1, ...)
 efts_items        str     items as reported by EFTS (cross-check)
+efts_broad_frame  bool    hit by the broad "repurchase" query on one of the 80 sampled
+                          weekdays (recall frame, PREREG §3.4)
 """
 
 from __future__ import annotations

@@ -11,17 +11,21 @@ the primary 8-K document, every EX-99.x exhibit and every document EFTS matched
 
 Priority (PREREG budget order), random order (seed 8) within a tier:
   1 Item 5.02 in liquid_strict          2 buyback 8.01/7.01 cand. in liquid_strict
+                                          + 8.01/7.01 filings of the broad
+                                          "repurchase" recall frame (§3.4)
   3 buyback 2.02 cand. in liquid_strict 4 the rest of the liquid universe
   5 globally excluded filings of the liquid universe
 Only form 8-K, acceptance 2016-01-04 .. 2026-11-24.
 
-Usage: fetch_bodies.py run [--max-requests N] [--rate 1.8] | plan | manifest
+Usage: fetch_bodies.py run [--max-requests N_FILINGS] [--rate 1.8] [--workers 4]
+       | plan | manifest
 """
 
 from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
 import logging
 import re
@@ -86,21 +90,26 @@ def priority_table(ev: pd.DataFrame) -> pd.DataFrame:
     s202 = items.map(lambda s: "2.02" in s)
     strict, bb, d502 = e["liquid_strict"], e["is_bb_candidate"], e["is_502"]
     excl = e["excluded"]
+    frame = (
+        e["efts_broad_frame"] if "efts_broad_frame" in e else pd.Series(False, e.index)
+    )
+    recall = strict & frame & s8 & ~s202 & ~bb
     pr = np.select(
         [
-            ~(bb | d502),
+            ~(bb | d502 | recall),
             excl,
             strict & d502,
             strict & bb & s8 & ~s202,
+            recall,
             strict & bb & s202,
         ],
-        [0, 5, 1, 2, 3],
+        [0, 5, 1, 2, 2, 3],
         default=4,
     )
     e["priority"] = pr
-    e = e[e["priority"] > 0]
-    rng = np.random.default_rng(8)
-    e["_r"] = rng.random(len(e))
+    e = e[e["priority"] > 0].copy()
+    # stable pseudo-random order within a tier (seed "8"), independent of the plan
+    e["_r"] = [hashlib.sha1(f"8:{a}".encode()).hexdigest() for a in e["accession"]]
     return e.sort_values(["priority", "_r"]).drop(columns="_r")
 
 

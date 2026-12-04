@@ -73,9 +73,22 @@ def main() -> None:
             )
         )
     )
+    items = b["items"].str.split(",").map(set)
+    b["bucket"] = [
+        "2.02" if "2.02" in s else ("8.01/7.01" if s & {"8.01", "7.01"} else "other")
+        for s in items
+    ]
+    b["rth"] = b["session"].eq("rth")
     tb = pd.crosstab(
-        [b["universe"], b["period"]], b["text_in"], normalize="index"
+        [b["bucket"], b["universe"], b["period"]], b["text_in"], normalize="index"
     ).round(3)
+    tb["n"] = b.groupby(["bucket", "universe", "period"]).size()
+    tb["rth_ex99_only"] = (
+        b[b["rth"]]
+        .groupby(["bucket", "universe", "period"])["text_in"]
+        .apply(lambda s: (s == "ex99_only").mean())
+        .round(3)
+    )
     print("buyback candidates: where EFTS matched the text\n", tb.to_string())
     tb.to_csv(data_dir() / "describe_bb_text_location.csv")
 
