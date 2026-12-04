@@ -1,12 +1,12 @@
-# requirements-live.txt -- runtime dependencies for the live trading daemon ONLY
+# requirements/live.txt -- runtime dependencies for the live trading daemon ONLY
 # (run_live.py / src/live). Research, training and scraping deps live in
-# requirements.txt / requirements-research.txt; dev/test tools live in
-# requirements-live-dev.txt.
+# requirements/legacy.txt / requirements/research.txt; dev/test tools live in
+# requirements/live-dev.txt.
 #
 # Pinned to the versions validated in the dev venv. Docker image uses
 # python:3.12-slim because PyYAML 6.0.1 ships no CPython 3.13 manylinux wheels.
 #
-#   pip install -r requirements-live.txt
+#   pip install -r requirements/live.txt
 
 # --- direct dependencies ---------------------------------------------------
 alpaca-py==0.43.2

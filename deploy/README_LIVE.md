@@ -309,7 +309,7 @@ Cron it daily and copy `backups/` off the box.
 cd "C:\path\to\CleanInsider"
 py -3.12 -m venv .venv            # 3.12 or 3.13
 .venv\Scripts\Activate.ps1
-pip install -r requirements-live.txt
+pip install -r requirements/live.txt
 # create .env in the repo root (see "Secrets")
 python run_live.py status --config config\live.yaml
 python run_live.py run --config config\live.yaml

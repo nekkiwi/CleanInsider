@@ -8,7 +8,7 @@ long-running and network-heavy — run it **locally**, not in CI.
 
 ## 0. Prerequisites (one-time)
 
-- `.venv` on Python 3.11 with `pip install -r requirements.txt`.
+- `.venv` on Python 3.11 with `pip install -r requirements/legacy.txt`.
 - In `.env`, set a real SEC contact (SEC requires a descriptive User-Agent):
   ```
   SEC_USER_AGENT=CleanInsider research your.email@domain.com
@@ -31,7 +31,7 @@ Fundamentals are quarterly and the feature is "most recent annual statement," so
 being a quarter or two behind is acceptable. To update:
 
 ```powershell
-pip install secfsdstools          # optional dep, not in requirements.txt
+pip install secfsdstools          # optional dep, not in requirements/legacy.txt
 python -m src.scrapers.feature_scraper.download_sec_data
 ```
 
@@ -53,7 +53,7 @@ weeks ≈ (today − 2010-01-08) / 7  ≈  855   (as of 2026-05)
 
 ```powershell
 # Full refresh (fresh scrape of all components, then preprocess + targets):
-python scrape_data.py --weeks 860
+python legacy/scrape_data.py --weeks 860
 ```
 
 Notes:
@@ -69,7 +69,7 @@ Notes:
 ## 4. Verify freshness
 
 ```powershell
-python scripts/check_data_freshness.py --max-stale-days 14
+python legacy/scripts/check_data_freshness.py --max-stale-days 14
 ```
 
 Expect `Result: PASS` with every artifact's max date within ~2 weeks of today,
@@ -79,8 +79,8 @@ and the test set covering roughly the most recent ~18 months. Exit code 0 = good
 
 Once fresh, proceed to **retraining + model selection** (Stage 2):
 ```powershell
-python train_walk_forward.py
-python evaluate_strategies.py     # produced in Stage 2
+python legacy/train_walk_forward.py
+python legacy/evaluate_strategies.py     # produced in Stage 2
 ```
 
 ---
@@ -92,4 +92,4 @@ python evaluate_strategies.py     # produced in Stage 2
 - `src/config.py`: single-source `STRATEGY_GRID` (12 strategies) used by both target
   generation and training; env-driven SEC `User-Agent`; forced UTF-8 stdout so the
   pipeline's emoji log markers no longer crash on Windows (cp1252).
-- `scripts/check_data_freshness.py`: freshness report + CI gate.
+- `legacy/scripts/check_data_freshness.py`: freshness report + CI gate.
