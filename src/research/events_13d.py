@@ -57,7 +57,9 @@ AH_END = time(20, 0)
 # Fixed, pre-registered Item 4 purpose keywords (case-insensitive).
 PURPOSE_PATTERNS: dict[str, str] = {
     "strategic_alternative": r"strategic alternative",
-    "nominate": r"nominat\w*",
+    # word-bounded so "denominated" and "Nominating ... Committee" do not match
+    # (fixed 2026-12-04, before the pre-registration and before any return).
+    "nominate": r"\bnominat(?:e|es|ed|ion|ions)\b",
     "proxy": r"proxy (contest|fight|solicitation)|solicit\w* (of )?proxies",
     "board_seats": r"board representation|board seats?",
     "sale_of_company": r"(sale|sell) (of )?the (company|issuer)",
