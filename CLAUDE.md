@@ -28,6 +28,7 @@ parameters or stop rule while the test runs** — `tests/live/test_prereg.py` pi
 | `scripts/research/` | research pipeline scripts (`build_bar_store.py`, `build_events.py`, `run_latency_study.py`, source-parity fixture fetch) |
 | `config/live.yaml` | daemon config (schema + defaults in `src/live/config.py`; unknown keys rejected) |
 | `deploy/README_LIVE.md` | operator guide: VPS/Docker, Windows, GitHub Actions mode, control plane, monitoring |
+| `dashboard/`, `src/live/dashboard.py` | private web dashboard: daemon pushes a read-only snapshot (no bar fetches, no secrets, background thread) to Cloudflare Workers KV; Pages app behind Cloudflare Access + own JWT check; deploy `dashboard_deploy.yaml`; setup `deploy/README_DASHBOARD.md` |
 | `docs/` | `REBUILD_PLAN.md` (why v2, phases), `PREREGISTRATION.md` (frozen spec), `DATA_REFRESH.md` |
 | legacy v1 | `scrape_data.py`, `train_walk_forward.py`, `run_inference.py`, `run_backtest.py`, `src/alpaca/`, `src/scrapers/`, `src/preprocess*`, `daily_inference.yaml` — kept for reference, **not** the live system |
 
