@@ -1,0 +1,9 @@
+cls,n_rth,n_nonrth_sample,w_rth,w_nonrth,rth_share,note
+B_standalone,204,355,216.12655800575263,1743.4512213633102,0.11029241109038306,tier-2 sample body coverage 100.0% (weights not corrected)
+B_with_earnings,31,50,32.84276126558006,248.37418606816553,0.11678798727091859,tier-2 sample body coverage 100.0% (weights not corrected)
+D_abrupt,69,55,69.0,1127.5193721363319,0.057667265241851944,tier-2 sample body coverage 100.0% (weights not corrected)
+D_planned,188,135,188.0,2834.5715582044986,0.0621986928612793,tier-2 sample body coverage 100.0% (weights not corrected)
+D_unclear,13,16,13.0,348.43200000000024,0.03596803824785849,tier-2 sample body coverage 100.0% (weights not corrected)
+D_with_earnings,14,27,14.0,570.4250930340833,0.023955165797755248,tier-2 sample body coverage 100.0% (weights not corrected)
+appointment,274,216,274.0,4563.400744272665,0.05664198905257284,tier-2 sample body coverage 100.0% (weights not corrected)
+interim_exit,6,5,6.0,91.33109303408281,0.06164525449127502,tier-2 sample body coverage 100.0% (weights not corrected)
