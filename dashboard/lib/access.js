@@ -148,8 +148,10 @@ export function jsonResponse(status, body) {
 }
 
 /**
- * null when the request carries a valid Access assertion, else a 401 response
- * (the reason is not echoed to the client).
+ * null when the request carries a valid Access assertion, else a 401 response.
+ * The response carries only a short reason code (config / missing / aud / iss /
+ * signature / exp ...) for setup debugging: it reveals no data, and reaching
+ * this function at all already requires passing Cloudflare Access.
  */
 export async function requireAccess(request, env, opts = {}) {
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
@@ -159,5 +161,5 @@ export async function requireAccess(request, env, opts = {}) {
     ...opts,
   });
   if (res.ok) return null;
-  return jsonResponse(401, { error: "unauthorized" });
+  return jsonResponse(401, { error: "unauthorized", reason: res.reason });
 }
