@@ -1,0 +1,21 @@
+step,n
+register rows (raw),170949
+point-in-time rows,155645
+in publication window,155264
+nature Förvärv,88916
+instrument is a share,78822
+not linked to a share programme,74774
+trading venue (not off-venue),64310
+currency SEK,62648
+volume unit Antal (shares),62335
+CEO or CFO,17784
+"volume and price present, > 0",17777
+events (ISIN x publication second),11893
+events with value >= SEK 100k,6359
+after issuer cooldown (5 sessions),4996
+OpenFIGI mapped the ISIN,4566
+with .ST daily prices before publication,3861
+>= 15 valid sessions of 20,3829
++ median turnover >= SEK 10M,1578
++ last raw close >= SEK 2 (universe),1571
+"+ price guard [0.5, 2] vs insider VWAP",1522
