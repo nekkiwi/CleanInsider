@@ -1,6 +1,11 @@
 # file: scrape_data.py
 
 import argparse
+import sys
+from pathlib import Path
+
+# Repo root on sys.path so `src` resolves when run as `python legacy/<script>.py`.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src import config  # Import the central config
 from src.preprocess_features import run_preprocess_pipeline

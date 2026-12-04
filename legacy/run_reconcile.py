@@ -13,15 +13,19 @@ Flow:
 Run this AFTER run_inference.py each session.
 
 Usage:
-    python run_reconcile.py                 # full reconcile + persist + log
-    python run_reconcile.py --dry-run       # reconcile in memory, DO NOT persist
-                                            # or place/cancel exit orders
-    python run_reconcile.py --model model_1w_tp5_sl5   # log under this model id
+    python legacy/run_reconcile.py                 # full reconcile + persist + log
+    python legacy/run_reconcile.py --dry-run       # reconcile in memory, DO NOT persist
+                                                   # or place/cancel exit orders
+    python legacy/run_reconcile.py --model model_1w_tp5_sl5   # log under this model id
 """
 
 import argparse
 import datetime
 import sys
+from pathlib import Path
+
+# Repo root on sys.path so `src` resolves when run as `python legacy/<script>.py`.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src import config
 from src.alpaca.google_drive import GoogleDriveClient

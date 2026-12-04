@@ -18,6 +18,7 @@ ignore = ["E501"]
 "__init__.py" = ["F401"]   # Ignore unused imports in __init__.py files
 "tests/*" = ["E402"]        # Tests set sys.path before importing src
 "scripts/*" = ["E402"]      # Scripts set sys.path before importing src
+"legacy/*" = ["E402"]       # Legacy entry points set sys.path before importing src
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

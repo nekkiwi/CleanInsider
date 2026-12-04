@@ -5,12 +5,16 @@ Reads the walk-forward test-set metrics workbook produced by
 ``train_walk_forward.py`` and writes ``results/StrategySelection_Report.xlsx``.
 
 Usage:
-    python evaluate_strategies.py
-    python evaluate_strategies.py --metrics results/LightGBM_Test_Metrics_Summary.xlsx
+    python legacy/evaluate_strategies.py
+    python legacy/evaluate_strategies.py --metrics results/LightGBM_Test_Metrics_Summary.xlsx
 """
 
 import argparse
+import sys
 from pathlib import Path
+
+# Repo root on sys.path so `src` resolves when run as `python legacy/<script>.py`.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.training.strategy_selector import (
     evaluate_strategies,
@@ -18,7 +22,7 @@ from src.training.strategy_selector import (
     write_report,
 )
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_METRICS = ROOT / "results" / "LightGBM_Test_Metrics_Summary.xlsx"
 DEFAULT_OUT = ROOT / "results" / "StrategySelection_Report.xlsx"
 
@@ -27,7 +31,7 @@ def main(metrics_path: Path, out_path: Path) -> None:
     if not metrics_path.exists():
         raise SystemExit(
             f"Metrics workbook not found: {metrics_path}\n"
-            "Run `python train_walk_forward.py` first."
+            "Run `python legacy/train_walk_forward.py` first."
         )
 
     report = evaluate_strategies(metrics_path)
