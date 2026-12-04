@@ -539,3 +539,47 @@ def test_daemon_without_env_never_builds(tmp_path, monkeypatch):
     env.daemon.tick()
     env.daemon.daily_report(NOW.date())
     assert called == []
+
+
+# --------------------------------------------------------------------------- #
+# workflows / Cloudflare app (static checks)
+# --------------------------------------------------------------------------- #
+def _wf(name: str) -> dict:
+    import yaml
+
+    return yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())
+
+
+def test_live_daemon_passes_cloudflare_env_only_to_the_daemon_step():
+    steps = _wf("live_daemon.yaml")["jobs"]["daemon"]["steps"]
+    for st in steps:
+        env = st.get("env") or {}
+        has = [k for k in CF_ENV if k in env]
+        if st.get("name") == "Run live daemon":
+            assert has == list(CF_ENV)
+            assert all(env[k] == "${{ secrets.%s }}" % k for k in CF_ENV)
+        else:
+            assert has == [], st.get("name")
+
+
+def test_dashboard_deploy_workflow_is_pinned_and_minimal():
+    wf = _wf("dashboard_deploy.yaml")
+    assert wf["permissions"] == {"contents": "read"}
+    on = wf.get("on") or wf.get(True)
+    assert "workflow_dispatch" in on and "dashboard/**" in on["push"]["paths"]
+    uses = [s["uses"] for s in wf["jobs"]["deploy"]["steps"] if "uses" in s]
+    assert uses and all(len(u.split("@")[1]) == 40 for u in uses), uses
+    assert any(u.startswith("cloudflare/wrangler-action@") for u in uses)
+
+
+def test_cloudflare_app_has_no_secrets_and_checks_access():
+    toml = (ROOT / "dashboard" / "wrangler.toml").read_text()
+    assert 'id = "__KV_NAMESPACE_ID__"' in toml and "[vars]" not in toml
+    fn = (ROOT / "dashboard" / "functions" / "api" / "snapshot.js").read_text()
+    assert "requireAccess(request, env)" in fn
+    lib = (ROOT / "dashboard" / "lib" / "access.js").read_text()
+    for s in ("Cf-Access-Jwt-Assertion", "RS256", "/cdn-cgi/access/certs", "aud"):
+        assert s in lib
+    index = (ROOT / "dashboard" / "public" / "index.html").read_text()
+    assert "<script>" not in index and "http://" not in index
+    assert "https://" not in index  # no external CDNs
