@@ -121,16 +121,19 @@ Cloudflare adds a random suffix. The real URL is shown on the project's page und
 5. Copy each application's **Application Audience (AUD) Tag**: application → *Overview*
    (or *Configure* → *Basic information*). It is a 64-character hex string.
 
-### 7. Give the function its Access settings (encrypted Pages secrets)
-1. *Workers & Pages* → your project → *Settings* → *Variables and Secrets* → *Add*.
-   Add both for **Production** and for **Preview**:
-   - `ACCESS_TEAM_DOMAIN` = `<team>.cloudflareaccess.com`
-   - `ACCESS_AUD` = the AUD tag. With two applications, enter both tags separated by a
-     comma: `tagProduction,tagPreview`.
+### 7. Give the function its Access settings (`dashboard/wrangler.toml`)
+`dashboard/wrangler.toml` is the Pages project's source of truth, so text variables set
+in the Cloudflare dashboard are dropped on deploy. Set both values in its `[vars]`
+section and commit:
+- `ACCESS_TEAM` = your team name, e.g. `patient-moon-6d03`. It appears in the Access
+  login redirect URL `https://<team>.cloudflareaccess.com/...`.
+- `ACCESS_AUDIENCES` = the AUD tag of the application protecting `<project>.pages.dev`.
+  Add more tags comma-separated if needed.
 
-   For each one choose type **Secret** (*Encrypt*), then *Save*.
-2. Secrets take effect on the **next deployment**. Re-run *Actions* → *Dashboard deploy*
-   → *Run workflow*.
+Neither is a credential: the team name is public in every login redirect, and the AUD
+tag only names the application inside the signed token. The deploy workflow runs on
+push. Do **not** also create dashboard variables with these names: a name used as both a
+var and a secret makes the deploy fail.
 
 ### 8. Verify
 1. Open `https://<project>.pages.dev` in a private browser window. You should get the
@@ -197,9 +200,10 @@ All keys are optional. The defaults are not in `config/live.yaml`.
   HTTP code only.
 - **The page says "Not signed in".** Your Access session expired. Reload the page to log
   in again.
-- **401 even after login.** `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` is wrong, missing, or
-  was set after the last deploy. Fix it and re-run the deploy workflow. With two Access
-  applications, `ACCESS_AUD` must list both tags.
+- **401 even after login.** Open `/api/snapshot` while logged in to see the reason code.
+  `config` means `ACCESS_TEAM` / `ACCESS_AUDIENCES` are missing or malformed in
+  `wrangler.toml`. `aud` means the tag is not the one for the app protecting this
+  hostname. `iss` or `unknown_key` means the wrong team name.
 - **The deploy fails with "project not found".** The create step could not create the
   project, usually because the token lacks *Cloudflare Pages · Edit*. Fix the token, or
   create the project once by hand: *Workers & Pages* → *Create* → *Pages* → *Direct

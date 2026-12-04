@@ -573,8 +573,15 @@ def test_dashboard_deploy_workflow_is_pinned_and_minimal():
 
 
 def test_cloudflare_app_has_no_secrets_and_checks_access():
+    import tomllib
+
     toml = (ROOT / "dashboard" / "wrangler.toml").read_text()
-    assert 'id = "__KV_NAMESPACE_ID__"' in toml and "[vars]" not in toml
+    assert 'id = "__KV_NAMESPACE_ID__"' in toml
+    # [vars] may hold ONLY the non-secret Access identifiers (team + AUD tags)
+    assert set(tomllib.loads(toml).get("vars", {})) <= {
+        "ACCESS_TEAM",
+        "ACCESS_AUDIENCES",
+    }
     fn = (ROOT / "dashboard" / "functions" / "api" / "snapshot.js").read_text()
     assert "requireAccess(request, env)" in fn
     lib = (ROOT / "dashboard" / "lib" / "access.js").read_text()

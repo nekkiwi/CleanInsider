@@ -4,7 +4,7 @@
 # PUBLIC REPO: no secrets here. The KV namespace id is a placeholder that the
 # deploy workflow (.github/workflows/dashboard_deploy.yaml) replaces with the
 # GitHub secret CLOUDFLARE_KV_NAMESPACE_ID right before `wrangler pages deploy`.
-# ACCESS_TEAM_DOMAIN / ACCESS_AUD live here as plain [vars]: with this file
+# ACCESS_TEAM / ACCESS_AUDIENCES live here as plain [vars]: with this file
 # present it is the project's source of truth, and dashboard-set text vars are
 # dropped on deploy. Neither is a credential: the team domain appears in every
 # Access login redirect, and the AUD tag only names the Access application
@@ -20,8 +20,8 @@ compatibility_date = "2026-12-01"
 [vars]
 # Access app protecting cleaninsider-dashboard.pages.dev (production).
 # Preview URLs are not used for data; add their app's AUD comma-separated if needed.
-ACCESS_TEAM_DOMAIN = "patient-moon-6d03"
-ACCESS_AUD = "cabfce0cdb9054d58f326533eeb8cadac005629d14c8229389b551e1af840e80"
+ACCESS_TEAM = "patient-moon-6d03"
+ACCESS_AUDIENCES = "cabfce0cdb9054d58f326533eeb8cadac005629d14c8229389b551e1af840e80"
 
 [[kv_namespaces]]
 binding = "SNAPSHOTS"

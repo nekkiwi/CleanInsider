@@ -12,9 +12,10 @@
 //   * aud contains one of the allowed Application Audience (AUD) tags
 //   * exp in the future, nbf / iat not in the future (60 s clock skew)
 //
-// Configuration (Pages project -> Settings -> Variables and Secrets, encrypted):
-//   ACCESS_TEAM_DOMAIN  "<team>" or "<team>.cloudflareaccess.com" (https:// optional)
-//   ACCESS_AUD          AUD tag; several comma-separated tags are allowed (e.g.
+// Configuration (dashboard/wrangler.toml [vars]; legacy fallback names
+// ACCESS_TEAM_DOMAIN / ACCESS_AUD as Pages dashboard secrets):
+//   ACCESS_TEAM         "<team>" or "<team>.cloudflareaccess.com" (https:// optional)
+//   ACCESS_AUDIENCES    AUD tag; several comma-separated tags are allowed (e.g.
 //                       one Access app for <project>.pages.dev and one for the
 //                       preview deployments *.<project>.pages.dev)
 // Missing / invalid configuration fails CLOSED (401).
@@ -156,8 +157,10 @@ export function jsonResponse(status, body) {
 export async function requireAccess(request, env, opts = {}) {
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
   const res = await verifyAccessJwt(token, {
-    teamDomain: env && env.ACCESS_TEAM_DOMAIN,
-    audiences: env && env.ACCESS_AUD,
+    // wrangler.toml [vars] names first; the older dashboard-secret names are
+    // only a fallback (a binding name cannot be both a var and a secret)
+    teamDomain: env && (env.ACCESS_TEAM || env.ACCESS_TEAM_DOMAIN),
+    audiences: env && (env.ACCESS_AUDIENCES || env.ACCESS_AUD),
     ...opts,
   });
   if (res.ok) return null;
