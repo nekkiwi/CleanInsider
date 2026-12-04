@@ -1,0 +1,3 @@
+group,G1,G2,G3,G4,G5,G6,ALL,ho_veto,k25_mean,k100_mean,subperiods_pos,overall
+AH,True,False,False,False,True,False,False,False,0.004544374454391859,-0.0010421746338656079,3,NO-GO
+PRE,True,False,False,True,False,True,False,True,0.0037022750050766723,0.0009321345227511134,2,NO-GO
