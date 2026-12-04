@@ -1,4 +1,4 @@
-﻿"""Download the SEC bulk files of the 8-K study (one request each, resumable).
+"""Download the SEC bulk files of the 8-K study (one request each, resumable).
 
   submissions.zip    EDGAR submissions (8-K index with acceptanceDateTime + items)
   company_tickers    current SEC ticker map (last-resort ticker tier)

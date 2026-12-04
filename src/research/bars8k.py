@@ -1,4 +1,4 @@
-﻿"""Layered Alpaca SIP bar store for the 8-K study (read-only market data).
+"""Layered Alpaca SIP bar store for the 8-K study (read-only market data).
 
 Reads ``data/research_8k/bars/`` first, then the main checkout's ``data/bars/``
 (never written by this module). New symbols are fetched into
@@ -6,7 +6,7 @@ Reads ``data/research_8k/bars/`` first, then the main checkout's ``data/bars/``
 event days go to ``data/research_8k/bars/minute/{YYYY-MM-DD}.parquet`` (same window
 and schema as ``src.research.bars``: [day 04:00 ET, next trading day 10:30 ET]).
 
-``LayeredPanel`` is ``DailyPanel`` on the layered store with the PREREG Â§2
+``LayeredPanel`` is ``DailyPanel`` on the layered store with the PREREG §2
 liquidity definition: 20-session median of raw close x raw volume strictly before
 the acceptance date (>= 15 valid sessions) - the live ``dollar_volume_price: close``.
 """
@@ -38,12 +38,25 @@ def main_bar_dir() -> Path:
     return main_data_dir() / "bars"
 
 
+_WIN_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {
+    f"{p}{i}" for p in ("COM", "LPT") for i in range(1, 10)
+}
+
+
+def is_reserved_name(sym: str) -> bool:
+    """Windows device names (PRN, CON, ...; also "CON.A") cannot be file names."""
+    return sym.split(".")[0].upper() in _WIN_RESERVED
+
+
 def _fname(sym: str) -> str:
-    return f"{sym.replace('/', '_')}.parquet"
+    s = sym.replace("/", "_")
+    return f"_{s}.parquet" if is_reserved_name(s) else f"{s}.parquet"
 
 
 def daily_path_layered(sym: str, adjustment: str) -> Path | None:
     for base in (own_bar_dir(), main_bar_dir()):
+        if base == main_bar_dir() and is_reserved_name(sym):
+            continue  # the main store has no safe file for device names
         fp = base / f"daily_{adjustment}" / _fname(sym)
         if fp.exists():
             return fp

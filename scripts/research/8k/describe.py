@@ -84,6 +84,16 @@ def main() -> None:
     if mp.exists():
         man = pd.read_parquet(mp)
         man = man[man["status"] == "ok"]
+        # large-scale acceptance check: SEC header of every fetched filing vs index
+        h = man.drop_duplicates("accession")[["accession", "hdr_acceptance"]].merge(
+            ev[["accession", "acceptance_dt"]], on="accession"
+        )
+        hdr = pd.to_datetime(h["hdr_acceptance"], utc=True)
+        same = hdr == h["acceptance_dt"].dt.tz_convert("UTC")
+        print(
+            f"header vs index acceptance: {int(same.sum())}/{len(h)} identical, "
+            f"{int(hdr.isna().sum())} headers without ACCEPTANCE-DATETIME"
+        )
         d = e[e["is_502"] & e["accession"].isin(set(man["accession"]))].copy()
         groups = dict(tuple(man.groupby("accession")))
         d["text_in"] = [where_text(a, groups[a], ROLE) for a in d["accession"]]

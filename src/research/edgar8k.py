@@ -211,17 +211,21 @@ class SecClient:
                 self.n_requests += 1
             if r.status_code == 200:
                 return r
-            if r.status_code in (429, 500, 502, 503, 504) or (
+            throttled = r.status_code in (429, 503) or (
                 r.status_code == 403 and b"Request Rate Threshold" in r.content[:4000]
-            ):
+            )
+            if throttled:  # rate signal: every thread of the process backs off
                 wait = retry_after_seconds(r.headers.get("Retry-After"))
-                if wait is None:
-                    wait = 60.0 if r.status_code in (403, 429) else 10.0
-                wait = min(900.0, wait * (1 + attempt))
+                wait = min(900.0, (60.0 if wait is None else wait) * (1 + attempt))
                 logger.warning(
-                    "HTTP %d %s; backing off %.0fs", r.status_code, url, wait
+                    "HTTP %d %s; global backoff %.0fs", r.status_code, url, wait
                 )
                 self.limiter.penalise(wait)
+                continue
+            if r.status_code in (500, 502, 504):  # server flake: this thread only
+                wait = min(120.0, 3.0 * (1 + attempt))
+                logger.warning("HTTP %d %s; retry in %.0fs", r.status_code, url, wait)
+                time.sleep(wait)
                 continue
             raise SecHTTPError(url, r.status_code)
         raise RuntimeError(f"giving up on {url}")

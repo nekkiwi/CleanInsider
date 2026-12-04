@@ -1,10 +1,12 @@
-﻿"""Buyback candidates via EDGAR full-text search (EFTS) + candidate counts.
+"""Buyback candidates via EDGAR full-text search (EFTS) + candidate counts.
 
   efts    run the query set over 2016-01-01 .. 2026-11-30 in quarterly slices (split
           further when a slice hits the 10k cap), every page cached on disk
           -> data/research_8k/efts_hits.parquet (one row per query x document hit)
-  broad   the single term "repurchase" (recall frame for PREREG Â§3.4, not used to
-          select candidates) -> data/research_8k/efts_hits_broad.parquet
+  broad   the single term "repurchase", all hits on 80 random weekdays (seed 8):
+          recall frame for PREREG §3.4 (cluster sample by day), not used to select
+          candidates; 0.2 req/s so it can run next to the body fetch
+          -> data/research_8k/efts_hits_broad.parquet
   merge   aggregate hits per accession into filings_8k.parquet (is_bb_candidate,
           efts_*), print counts class x universe x session x period
 
@@ -51,19 +53,27 @@ def quarters(start: date, end: date):
         d = nxt
 
 
-def run_queries(queries: dict, out_name: str) -> None:
-    # EFTS is latency-bound: 3 threads share one 1.5 req/s limiter
-    c = SecClient(per_second=1.5)
-    tasks = [
-        (lab, q, a, b) for lab, q in queries.items() for a, b in quarters(START, END)
-    ]
+def sample_days(n: int = 80, seed: int = 8) -> list[tuple[date, date]]:
+    """``n`` random weekdays in [START, END] (seed 8) as one-day slices."""
+    days = pd.Series(pd.bdate_range(START, END))
+    pick = days.sample(n, random_state=seed).sort_values()
+    return [(d.date(), d.date()) for d in pick]
+
+
+def run_queries(
+    queries: dict, out_name: str, slices=None, rate: float = 1.5, workers: int = 3
+) -> None:
+    # EFTS is latency-bound: worker threads share one rate limiter
+    c = SecClient(per_second=rate)
+    slices = list(slices or quarters(START, END))
+    tasks = [(lab, q, a, b) for lab, q in queries.items() for a, b in slices]
 
     def work(t):
         lab, q, a, b = t
         return [dict(h, query=lab) for h in efts_search(c, q, a, b)]
 
     rows = []
-    with ThreadPoolExecutor(3) as ex:
+    with ThreadPoolExecutor(workers) as ex:
         for k, part in enumerate(ex.map(work, tasks)):
             rows.extend(part)
             if k % 20 == 0:
@@ -128,7 +138,7 @@ def bb_bucket(items: str) -> str:
 
 
 def report_counts(ev: pd.DataFrame) -> pd.DataFrame:
-    e = ev[~ev["is_amendment"] & ev["liquid"]].copy()
+    e = ev[~ev["is_amendment"] & ev["liquid"] & ~ev["excluded"]].copy()
     e["period"] = period(e["acceptance_dt"])
     e["universe"] = e["liquid_strict"].map({True: "strict", False: "liquid_only"})
     parts = []
@@ -172,6 +182,7 @@ if __name__ == "__main__":
     if step == "efts":
         run_queries(NARROW, "efts_hits.parquet")
     elif step == "broad":
-        run_queries(BROAD, "efts_hits_broad.parquet")
+        # recall frame: all "repurchase" hits on 80 random weekdays (cluster sample)
+        run_queries(BROAD, "efts_hits_broad.parquet", sample_days(), 0.2, 1)
     elif step == "merge":
         merge()

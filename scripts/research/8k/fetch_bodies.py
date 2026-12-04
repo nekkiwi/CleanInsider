@@ -27,6 +27,7 @@ import logging
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -163,7 +164,7 @@ def fetch_one(c: SecClient, row) -> dict:
     return rec
 
 
-def run(max_requests: int | None, rate: float) -> None:
+def run(max_requests: int | None, rate: float, workers: int = 4) -> None:
     ev = pd.read_parquet(data_dir() / "filings_8k.parquet")
     plan = priority_table(ev)
     done = load_done()
@@ -178,32 +179,48 @@ def run(max_requests: int | None, rate: float) -> None:
     c = SecClient(per_second=rate, cache=False)
     t0 = time.time()
     BODY_DIR.mkdir(parents=True, exist_ok=True)
-    with open(MANIFEST, "a") as mf:
-        for k, row in enumerate(todo.itertuples()):
-            if max_requests is not None and c.n_requests >= max_requests:
-                logging.info("request budget %d reached", max_requests)
-                break
-            try:
-                rec = fetch_one(c, row)
-            except Exception as e:  # keep the long run alive; logged + retried later
-                logging.exception("failed %s: %s", row.accession, e)
-                rec = {"accession": row.accession, "status": "error", "t": time.time()}
-            mf.write(json.dumps(rec) + "\n")
-            mf.flush()
-            if k % 200 == 0:
-                el = time.time() - t0
-                r = (k + 1) / el if el else 0
-                left = len(todo) - k - 1
-                logging.info(
-                    "%d/%d done (prio %d), req=%d, %.2f filings/s, ETA %.1f h",
-                    k + 1,
-                    len(todo),
-                    row.priority,
-                    c.n_requests,
-                    r,
-                    left / r / 3600 if r else float("nan"),
-                )
+    rows = list(todo.itertuples())
+    if max_requests is not None:
+        rows = rows[:max_requests]
+
+    def safe(row):
+        try:
+            return row, fetch_one(c, row)
+        except Exception as e:  # keep the long run alive; logged + retried later
+            logging.exception("failed %s: %s", row.accession, e)
+            return row, {
+                "accession": row.accession,
+                "status": "error",
+                "t": time.time(),
+            }
+
+    # downloads are latency-bound: `workers` threads share the one rate limiter;
+    # submit in bounded windows so the priority order is kept
+    with open(MANIFEST, "a") as mf, ThreadPoolExecutor(workers) as ex:
+        window = workers * 4
+        for start in range(0, len(rows), window):
+            for k, (row, rec) in enumerate(
+                ex.map(safe, rows[start : start + window]), start
+            ):
+                mf.write(json.dumps(rec) + "\n")
+                mf.flush()
+                _progress(k, len(rows), row, c, t0)
     logging.info("run finished: requests=%d", c.n_requests)
+
+
+def _progress(k: int, n: int, row, c: SecClient, t0: float) -> None:
+    if k % 200 == 0:
+        el = time.time() - t0
+        r = (k + 1) / el if el else 0
+        logging.info(
+            "%d/%d done (prio %d), req=%d, %.2f filings/s, ETA %.1f h",
+            k + 1,
+            n,
+            row.priority,
+            c.n_requests,
+            r,
+            (n - k - 1) / r / 3600 if r else float("nan"),
+        )
 
 
 def plan_only() -> None:
@@ -243,6 +260,7 @@ if __name__ == "__main__":
     ap.add_argument("cmd", choices=["run", "plan", "manifest"])
     ap.add_argument("--max-requests", type=int)
     ap.add_argument("--rate", type=float, default=1.8)
+    ap.add_argument("--workers", type=int, default=4)
     a = ap.parse_args()
     (data_dir() / "logs").mkdir(exist_ok=True)
     logging.basicConfig(
@@ -254,7 +272,7 @@ if __name__ == "__main__":
         ],
     )
     if a.cmd == "run":
-        run(a.max_requests, a.rate)
+        run(a.max_requests, a.rate, a.workers)
     elif a.cmd == "plan":
         plan_only()
     else:

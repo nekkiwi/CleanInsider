@@ -1,4 +1,4 @@
-﻿"""8-K data layer parsers (synthetic data, no network)."""
+"""8-K data layer parsers (synthetic data, no network)."""
 
 from __future__ import annotations
 
