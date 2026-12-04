@@ -3,8 +3,9 @@
 Checked 2026-12-04. Goal: historical financial news whose timestamp is a real
 **publication** time (minute or better, timezone known), so it can be aligned with
 Alpaca SIP minute bars (2016+) without look-ahead, plus a real-time path for the
-daemon. Alpaca News, SEC 8-K, 13D, EU MAR and extended-hours Form 4 are covered by
-other tracks and are left out here.
+daemon. Alpaca News and SEC 8-K were measured by separate workers of this track
+(rows 26–27, code in `src/research/news/alpaca_news.py` and `sec_8k.py`); 13D, EU MAR
+and extended-hours Form 4 belong to other tracks and are left out.
 
 **How each fact was checked**
 - **[V]** = verified on downloaded bytes (sample or full file, measured with scripts).
@@ -43,6 +44,8 @@ dataset unless marked "sample".
 | 23 | Finnhub company-news | free: 1 yr [D] | – | `related` [D] | `datetime` Unix seconds, "published time" [D] | – | – | REST poll free; websocket premium [D] | free key (signup) | Live poll candidate |
 | 24 | Tiingo News | Enterprise: 1995+, 70M+ articles [D] | – | `tickers` [D] | `publishedDate` (falls back to crawl time) + `crawlDate`, UTC [D] | – | internal use only below Enterprise [D] | REST poll [D] | free = no history; $30/$50 = 3 months [D] | Only Enterprise has history |
 | 25 | Others: Marketaux, EODHD, NewsAPI, Alpha Vantage, FMP, Stocknewsapi, Intrinio, Benzinga direct, RavenPack | see paid table | | | | | | | | None free with 2016+ minute history |
+| 26 | **Alpaca News API** (`v1beta1/news`, existing paper account) | **2026-04-29** → now; nothing earlier (the old Benzinga history is no longer served) [V] | 306,601 to 2026-12-03, ~1.8k per weekday [V] | exactly 1 symbol per article, 11,917 symbols, 70.8 % US-listed; 98.8 % of our liquid tickers tagged at least once [V] | second precision UTC, but **batched**: 82 % of `created_at` in minutes 0–2 / 30–32 of the hour; `updated_at` = `created_at`. Lag vs source: insider-buy headlines median 984 min after the Form 4 (1.4 % within 30 min); PR Newswire releases median 156 min after `datePublished` [V] | 0 % | Alpaca market-data terms; source fiscal.ai (summaries) [D] | REST / websocket, but 30-min batches, hours behind the news | free with account | **Unusable for intraday timing**; at most a coarse daily "news exists" flag from 2026-05 |
+| 27 | **SEC EDGAR 8-K** (bulk `submissions.zip`, original 8-K and items) | 2001 → now (built 2015-06+) [V] | 68–76k 8-Ks/yr, 17–19k Item 2.02 [V] | issuer CIK; mapped to our events through the Form 4 accession (5,941/5,941 liquid CEO/CFO events) [V] | acceptance to the second; `acceptanceDateTime` "Z" is **true UTC** (105,241/105,241 Form 4 accessions match `events.parquet` exactly) [V]. Meaning: filing time, often **after** the wire press release | 0 % | public domain; SEC fair-access ≤ 10 req/s [D] | EDGAR atom/RSS feed, seconds (the daemon already polls it) | free | **Best PIT company-event calendar for the H1 filter; not a price-timing clock** |
 
 ## Notes on the important sources
 
@@ -203,4 +206,31 @@ Scripts are in the session scratchpad (`news_w1/`): `range_sample.py`, `remote_p
 
 ## Timestamp spot-check vs SIP minute bars
 
-TBD (orchestrator)
+Method (same for all three sources; `src/research/news/spotcheck.py`): fixed-seed
+samples of single-ticker items stamped in regular hours, liquid tickers; 1-min SIP raw
+bars over [t−60, t+60] min; abnormal return = stock − SPY. Placebo = same symbol,
+same clock time, a random trading day without news. All statistics are **unsigned**
+(absolute moves), so they say nothing about direction or sentiment. Minute k is the
+bar [t+k, t+k+1); stamps with zeroed seconds are floored to the minute.
+
+| source | n (placebo) | share 30-min move before > after (placebo) | median abs abn 30 min before / after, bps (placebo) | per-minute mean abs abn: baseline → peak | verdict |
+|---|---|---|---|---|---|
+| Alpaca / fiscal.ai 2026-05..11 | 389 (384) | 0.494 (0.539) | 23.1 / 22.7 (20.3 / 20.3) | flat; no peak anywhere in ±60 min | stamp carries no price information: news was priced hours earlier |
+| SEC 8-K Item 2.02, 09:45–15:30, 2018–26 | 180 | max-30-min window before / straddle / after = 0.48 / 0.26 / 0.26 (uniform 0.34 / 0.32 / 0.35) | 42 / 39 | flat 13–15 bps; no peak at acceptance | filed after the wire release; acceptance is not the price clock |
+| SEC 8-K other items (control) | 200 | 0.46 / 0.24 / 0.30 | 24 / 28 | flat 8–10 bps | same |
+| **Benzinga 2016–2020-06, all headlines** | 492 (460) | 0.575 (0.552) | 36.8 / 29.9 (19.2 / 16.7) | ~12 bps at −60..−4 → **17.5 at −2, 18.7 at −1** → 13.3 at 0, ~12 at +1..+10, ~9 at +30..+60 (placebo 5–7 flat) | **real publication minute**: the price jump sits 1–3 min before the stamp, nothing after |
+| Benzinga "hard news" (earnings, guidance, FDA, M&A, ratings, offerings) | 493 (457) | 0.558 (0.512) | 35.7 / 30.9 (19.8 / 16.5) | ~11 → **15.6 at −2, 17.6 at −1** → 12.5 at 0 | same |
+
+Reading:
+- **Benzinga stamps are usable without look-ahead.** The reaction peaks in the 1–3
+  minutes before the stamp, then decays; there is no spike after the stamp. So the
+  stamp is at or slightly after the moment the market learned the news (typical for a
+  headline written off a wire release), never before it. An entry at stamp + 5 min is
+  therefore conservative. News names are also about twice as volatile as placebo over
+  the whole ±60-min window (selection on active names).
+- **Alpaca/fiscal.ai and 8-K acceptance are not price clocks.** Alpaca stamps are
+  30-minute batches hours behind the news; 8-K acceptances follow the press release.
+  The 8-K calendar is still fine for slow filters (24 h / 72 h windows), where a few
+  minutes or hours of lag do not matter.
+
+Files: `results/news/alpaca_spot_*.csv`, `sec8k_spotcheck_*.csv`, `benzinga_spot_*.csv`.

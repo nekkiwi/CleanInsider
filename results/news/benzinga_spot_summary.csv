@@ -1,0 +1,5 @@
+set,n,share_abn_before_gt_after,se_share,median_abs_abn_before_bps,median_abs_abn_after_bps,median_abs_ret_before_bps,median_abs_ret_after_bps,share_raw_before_gt_after,share_maxwin_centre_before_0
+all,492,0.5752,0.0223,36.7977,29.898,39.2348,30.6959,0.572,0.6146
+all_placebo,460,0.5522,0.0232,19.2064,16.7185,21.5408,18.2482,0.556,0.6638
+hard,493,0.5578,0.0224,35.6678,30.8758,36.2013,34.9284,0.5495,0.6465
+hard_placebo,457,0.512,0.0234,19.7528,16.5209,22.5411,20.1898,0.5011,0.6209
