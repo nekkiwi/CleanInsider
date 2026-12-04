@@ -892,10 +892,26 @@
       ? el('span', null, 'Cloudflare server time', Math.abs(clockOffsetMs) > 2000 ? el('span', { class: 'muted' }, ' (your computer is ' + relText(Math.abs(clockOffsetMs)).replace(/ ago$/, '') + (clockOffsetMs > 0 ? ' behind' : ' ahead') + ', corrected)') : null)
       : badge('warning', 'computer clock (no server time)');
 
+    // The daemon renews the lease every control poll (~1 min, TTL 3 min) but
+    // pushes a snapshot only every few minutes, so the copy in the snapshot
+    // routinely "expires" between pushes. Judge it at snapshot time; liveness
+    // itself comes from the heartbeat / staleness checks above.
     var leaseExp = parseTs(lease.expires_at);
-    var leaseVal = leaseExp
-      ? el('span', null, fmtET(leaseExp, 'auto'), ' ', el('span', { class: leaseExp.getTime() < nowMs() ? 'neg' : 'muted' }, '(', leaseExp.getTime() < nowMs() ? 'expired ' : '', relSpan(lease.expires_at), ')'))
-      : NA;
+    var leaseVal = NA;
+    if (leaseExp) {
+      var leaseNote;
+      var expiredAtSnap = gen ? leaseExp.getTime() < gen.getTime() : leaseExp.getTime() < nowMs();
+      if (expiredAtSnap) {
+        leaseNote = el('span', { class: 'neg' }, '(expired at snapshot time, ', relSpan(lease.expires_at), ')');
+      } else if (leaseExp.getTime() >= nowMs()) {
+        leaseNote = el('span', { class: 'muted' }, '(', relSpan(lease.expires_at), ')');
+      } else if (gen && nowMs() - gen.getTime() < STALE_MS && s.running !== false) {
+        leaseNote = el('span', { class: 'muted', text: '(valid at snapshot time; the daemon renews it every minute between snapshots)' });
+      } else {
+        leaseNote = el('span', { class: 'muted' }, '(passed ', relSpan(lease.expires_at), '; snapshot is old)');
+      }
+      leaseVal = el('span', null, fmtET(leaseExp, 'auto'), ' ', leaseNote);
+    }
 
     var pushFail = isNum(dash.consecutive_failures) && dash.consecutive_failures > 0;
 

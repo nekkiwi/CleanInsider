@@ -160,7 +160,15 @@ def sentences(text: str) -> list[str]:
 
 
 def strip_exhibit_header(t: str) -> str:
-    return re.sub(r"^\s*(exhibit|ex\.?)\s*99(\.\d+)?\s*", "", t or "", flags=re.I)
+    t = t or ""
+    head = t[:900]
+    ms = list(re.finditer(r"(exhibit|ex[.-]?)\s*99(\.\d+)?", head, re.I))
+    if ms:
+        t = t[ms[-1].end():]
+    lines = [ln for ln in t.split("\n")[:40] if ln.strip()
+             and not re.fullmatch(r"\s*(\d+|[\w.-]+\.(htm|html|txt|jpg)|for immediate release:?|news release|press release|"
+                                  r"contacts?:?|page \d+)\s*", ln.strip(), re.I)]
+    return "\n".join(lines) + "\n" + "\n".join(t.split("\n")[40:])
 
 
 def headline(ex_text: str, main_text: str) -> str:
@@ -311,6 +319,9 @@ def make_label_set(n_per: dict | None = None, seed: int = 11) -> None:
     raw = pd.read_parquet(OUT / "filings_raw.parquet")
     cl = pd.read_parquet(OUT / "classified.parquet")[["adsh", "cls"]]
     df = raw.merge(cl, on="adsh")
+    dev = OUT / "dev_set_adsh.csv"
+    if dev.exists():  # filings inspected while writing the rules are excluded
+        df = df[~df.adsh.isin(pd.read_csv(dev).adsh)]
     parts = []
     for c, n in n_per.items():
         sub = df[df.cls == c]
