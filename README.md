@@ -10,10 +10,13 @@ minutes after EDGAR acceptance. A frozen, pre-registered forward test is running
 When a CEO or CFO buys their own company's stock on the open market, the stock tends to go
 up afterwards. The open question is **who earns that move**. OpenInsider's "filing date" is
 the EDGAR acceptance time, accurate to the second. A daily pipeline that rounds it down to a
-date and trades the next morning has already missed most of the edge. In the backtest,
-candidate events entered a minute after acceptance earn +60 bps per trade. The same events
-entered at the next open earn +7.5 bps (Sharpe 0.39). The edge sits between the filing and
-the next open.
+date and trades the next morning has already missed most of the edge.
+
+The backtest shows this on one event set: liquid CEO/CFO purchases from all sessions that
+could be filled at once, exited at ±5% or after 5 days. Entered one minute after
+acceptance, they earn +60 bps per trade in net excess over SPY. Entered at the next open,
+the same events earn +7.5 bps (Sharpe 0.39). The edge sits between the filing and the next
+open.
 
 CleanInsider is therefore a daemon, not a model. It watches the EDGAR Form 4 feed, applies a
 simple frozen rule and trades on Alpaca within minutes of acceptance. Each trade exits
@@ -72,36 +75,44 @@ in [config/live.yaml](config/live.yaml) and pinned by `tests/live/test_prereg.py
 ## Evidence
 
 All figures are in-sample, 2016-01-04 to 2026-05-22, unless marked otherwise. Returns are
-net of 7 bps per side and measured as excess over SPY across the same holding window.
+net excess over SPY across the same holding window, after costs: 7 bps per side in regular
+hours and 25 bps in extended hours.
+
+"Frozen rule" is the deployed rule: RTH filings, entry 5 minutes after acceptance, no volume
+gate. "Fillable set" is the broader all-session candidate set from the overview, entered
+1 minute after acceptance and limited to filings that could be filled at once.
 
 | Test | Result | Source |
 |---|---|---|
 | Data | 183,035 row-level purchase filings (2009–2026). Acceptance times match EDGAR to the second (8/8 spot-check) | [latency_study.md](results/latency_study.md) |
 | Original pre-registered rule (liquid + CEO/CFO + cluster ≥ 2) | **Failed**: Sharpe 0.51, deflated-Sharpe probability 0.09, hold-out −24 bps (n = 110) | [latency_verdict.md](results/latency_verdict.md) |
-| Frozen rule (RTH, d5 entry) | n = 895, +64 bps per trade (SD 373, median +119), t 4.8, hit rate 59%, portfolio Sharpe 1.23, CAGR 6.2%, MaxDD −10.8%, about 7.2 trades per month | [skeptic_report.md](results/skeptic_report.md) |
-| Sub-periods 2016–20 / 2021–23 / 2024–26 | Sharpe 1.21 / 1.01 / 1.64 | same |
-| Placebo (same tickers, 200 random dates) | Mean Sharpe −0.24, 95th percentile 0.22; no draw matches the claim | same |
-| Candidate set (all sessions, entry delay 1 min) vs the same events entered at the next open | +60 bps (t 5.2) vs +7.5 bps (Sharpe 0.39) | same |
-| Latency decay (entry delay 2 / 5 / 10 min) | Sharpe 1.38 / 1.23 / 1.05 | same |
+| Frozen rule | n = 895, +64 bps per trade (SD 373, median +119), t 4.8, hit rate 59%, portfolio Sharpe 1.23, CAGR ≈ 6%, MaxDD ≈ −11%, about 7.2 trades per month | [skeptic_report.md](results/skeptic_report.md) |
+| Frozen rule, sub-periods 2016–20 / 2021–23 / 2024–26 | Sharpe 1.21 / 1.01 / 1.64 | same |
+| Frozen rule, entry 2 / 5 / 10 min after acceptance | Sharpe 1.38 / 1.23 / 1.05 | same |
+| Frozen rule, hold-out (2026-05-23 to 2026-12-02) | n = 35, +177 bps, Sharpe 2.59. Descriptive only: small sample in a falling market | same |
+| Fillable set vs the same events entered at the next open | +60 bps (t 5.2, n = 1,333) vs +7.5 bps (Sharpe 0.39) | same |
+| Fillable set, placebo (same tickers, 200 random dates) | Mean Sharpe −0.24, 95th percentile 0.22. No draw matches the real result | same |
 | Selection | Picked post hoc from 1,470 configs; deflated-Sharpe probability 0.93–0.98; the neighbouring configs form a plateau, not a single sharp peak | same |
-| Hold-out (2026-05-23 to 2026-12-02) | n = 35, +177 bps, Sharpe 2.59. Descriptive only: small sample in a falling market | same |
 | ML challenger (LR, LightGBM, TabPFN-3.5) | No config met the pre-registered bar. Best: TabPFN as a filter, out-of-sample Sharpe 1.196 vs the rule's 1.192, and its shuffled-label placebo scored higher (median 1.29) | [tabpfn_challenger.md](results/ml/tabpfn_challenger.md) |
 | TP × SL grid (147 configs) | +4/−2 has the highest Sharpe (1.89, vs 1.51 for ±4 and 1.23 for ±5), but selection-adjusted tests do not reject (SPA_c p = 0.15). The gain comes from lower variance, not a higher mean | [tpsl_grid.md](results/tpsl_grid.md) |
 
 **What did not work:**
 
+The following figures are for the fillable set unless noted:
+
 - Pre-market filings lost money (−41 bps, n = 54).
 - After-hours filings carry an edge, but most of it shows up before the next open. Only
-  about 23% of these events trade enough volume to fill ($100k in the first 5 minutes), and
-  Alpaca cannot attach brackets in extended hours.
+  about 23% of the original rule's after-hours events trade enough volume to fill ($100k
+  in the first 5 minutes), and Alpaca cannot attach brackets in extended hours.
 - CFO-only trades were weak (IS Sharpe 0.93; hold-out −0.34, n = 29).
-- A cluster requirement added nothing.
-- At 3× costs, the Sharpe of the RTH-fill variant drops to 0.96.
+- A cluster requirement added nothing (latency study).
+- At 3× costs, the Sharpe of the RTH-fill subset drops to 0.96.
 
 ## Forward test
 
 The forward test is what turns the post-hoc selection into evidence. It started on
-2026-12-04 on an Alpaca paper account, with a pre-registered stop rule:
+2026-12-03, the day the pre-registration was frozen, on an Alpaca paper account. It has a
+pre-registered stop rule:
 
 - **Implementation check:** after 30 trades, halt if the median entry shortfall against the
   5-minute VWAP after acceptance + 5 min exceeds 15 bps, or if fewer than 70% of signals fill.
