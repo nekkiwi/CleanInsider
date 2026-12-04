@@ -260,6 +260,29 @@ class DashboardConfig(_Strict):
     max_closed_trades: int = Field(50, ge=1, le=500)
 
 
+class MonitoringConfig(_Strict):
+    """Data-quality checks around the forward test (never change a trading
+    decision): detection latency per filing (src/live/latency.py), a missed-
+    filing audit against the EDGAR daily index (src/live/coverage.py) and
+    paper fills vs historical SIP quotes / bars (src/live/fill_audit.py)."""
+
+    # missed-filing audit: runs outside regular hours only, a few SEC requests
+    # per step so the loop stays responsive
+    coverage_enabled: bool = True
+    coverage_step_interval_s: float = Field(20.0, ge=5.0)
+    coverage_batch: int = Field(6, ge=1, le=50)
+    coverage_lookback_days: int = Field(5, ge=1, le=30)
+    # give up on a day whose index is still missing this many days later
+    coverage_give_up_days: int = Field(4, ge=1)
+    # SIP fill audit: only data >= 16 min old (free Alpaca plan)
+    fill_audit_enabled: bool = True
+    fill_audit_interval_s: float = Field(300.0, ge=60.0)
+    fill_audit_delay_min: float = Field(16.0, ge=15.0)
+    fill_audit_max_retries: int = Field(5, ge=1)
+    # summaries in the daily report / dashboard look back this many days
+    report_days: int = Field(20, ge=1, le=365)
+
+
 _ENV_NAME = r"^[A-Z][A-Z0-9_]{0,63}$"
 
 
@@ -310,6 +333,7 @@ class LiveConfig(_Strict):
     state_sync: StateSyncConfig = StateSyncConfig()
     alerts: AlertsConfig = AlertsConfig()
     dashboard: DashboardConfig = DashboardConfig()
+    monitoring: MonitoringConfig = MonitoringConfig()
 
     @model_validator(mode="after")
     def _sweep_buffer_covers_one_entry(self) -> "LiveConfig":

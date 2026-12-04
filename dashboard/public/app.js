@@ -802,6 +802,7 @@
     sectionBody('events-body', renderEvents, snap);
     sectionBody('closed-body', renderClosed, snap);
     sectionBody('orders-body', renderOrders, snap);
+    sectionBody('monitoring-body', renderMonitoring, snap);
 
     var fm = $('footer-meta');
     clear(fm);
@@ -1571,6 +1572,94 @@
   }
 
   // --------------------------------------------------------------- 7. events
+  // ------------------------------------------------------- data quality
+  function fmtLag(s) {
+    if (!isNum(s)) return NA;
+    return Math.abs(s) < 120 ? Math.round(s) + ' s' : (s / 60).toFixed(1) + ' min';
+  }
+  function lagText(st) {
+    st = obj(st);
+    if (!isNum(st.n) || st.n === 0) return NA;
+    return 'median ' + fmtLag(st.median_s) + ' · p90 ' + fmtLag(st.p90_s) + ' · max ' + fmtLag(st.max_s) + ' (n=' + fmtInt(st.n) + ')';
+  }
+  function fmtBps(v) {
+    return isNum(v) ? (v >= 0 ? '+' : MINUS) + Math.abs(v).toFixed(1) + ' bps' : NA;
+  }
+  function renderMonitoring(body, snap) {
+    var m = obj(snap.monitoring);
+    if (m.available !== true) {
+      body.appendChild(empty('No data-quality numbers in this snapshot (daemon not updated yet).'));
+      return;
+    }
+    var lat = obj(m.latency_today);
+    var windowS = isNum(lat.entry_window_s) ? lat.entry_window_s : 600;
+    var late = isNum(lat.late_window) ? lat.late_window : null;
+    var detectP90 = obj(lat.detect_window).p90_s;
+    var detectTone = isNum(detectP90) ? (detectP90 > windowS / 2 ? badge('warning', 'slow') : badge('good', 'ok')) : null;
+    var fa = obj(m.fill_audit);
+    var edge = fa.entry_edge_median_bps;
+    var edgeTone = isNum(edge) ? (edge > 15 ? badge('warning', 'paper flatters') : badge('good', 'realistic')) : null;
+    body.appendChild(
+      el('div', { class: 'kv-groups' }, [
+        kvGroup('Detection latency today (entry window, from EDGAR acceptance)', [
+          kv('Filings in window', isNum(lat.n_window) ? fmtInt(lat.n_window) : NA),
+          kv('Seen in feed', lagText(lat.detect_window), detectTone),
+          kv('XML parsed', lagText(lat.fetch_window)),
+          kv('Too late to trade', late === null ? NA : fmtInt(late) + ' (> ' + Math.round(windowS / 60) + ' min)', late ? badge('warning', 'late') : null),
+          kv('Order submitted', lagText(lat.submit)),
+          kv('EDGAR feed lag', lagText(lat.feed_lag)),
+        ]),
+        kvGroup('Paper fills vs SIP (last ' + str(m.report_days) + ' days)', [
+          kv('Entries filled', isNum(fa.entries_filled) ? fmtInt(fa.entries_filled) : NA),
+          kv('Paper edge vs SIP ask', isNum(edge) ? fmtBps(edge) + ' median · ' + fmtBps(fa.entry_edge_mean_bps) + ' mean' : NA, edgeTone),
+          kv('Fill vs SIP ask at submit', fmtBps(fa.entry_shortfall_median_bps)),
+          kv('Fills below SIP low', isNum(fa.fills_below_sip_low) ? fmtInt(fa.fills_below_sip_low) : NA, fa.fills_below_sip_low ? badge('warning', 'unrealistic') : null),
+          kv('Unfilled entries', isNum(fa.entries_unfilled) ? fmtInt(fa.entries_unfilled) + (isNum(fa.unfilled_touched) ? ' (' + fmtInt(fa.unfilled_touched) + ' where SIP traded through the limit)' : '') : NA),
+          kv('Exits: paper edge vs SIP bid', isNum(fa.exits) && fa.exits ? fmtBps(fa.exit_edge_median_bps) + ' median (n=' + fmtInt(fa.exits) + ')' : NA),
+        ]),
+      ])
+    );
+    var cov = arr(m.coverage).filter(isObj).slice().reverse();
+    body.appendChild(el('h3', { text: 'Missed-filing audit (SEC daily index vs what the daemon saw)' }));
+    if (!cov.length) {
+      body.appendChild(empty('No day audited yet: the audit runs the next morning, outside market hours.'));
+      return;
+    }
+    body.appendChild(
+      table(
+        [
+          { label: 'Day' },
+          { label: 'Form 4s', num: true },
+          { label: 'Missed', num: true },
+          { label: 'Missed in window', num: true },
+          { label: 'Qualifying missed' },
+          { label: 'Late in window', num: true },
+          { label: 'Status' },
+        ],
+        cov.map(function (c) {
+          var w = obj(c.window);
+          var inWin = ['not_purchase', 'purchase', 'qualifying'].reduce(function (a, k) {
+            return a + (isNum(w[k]) ? w[k] : 0);
+          }, 0);
+          var q = arr(c.missed_qualifying).filter(isObj);
+          var qCell = q.length
+            ? el('span', null, badge('warning', String(q.length)), ' ', q.map(function (x) { return str(x.ticker) + ' ' + fmtET(x.accepted_at, 'auto'); }).join(', '))
+            : isNum(w.qualifying) ? '0' : NA;
+          return [
+            fmtDay(c.day),
+            isNum(c.index_form4) ? fmtInt(c.index_form4) : NA,
+            isNum(c.missing) ? fmtInt(c.missing) : NA,
+            c.status === 'done' ? fmtInt(inWin) : NA,
+            qCell,
+            isNum(c.late_window) ? fmtInt(c.late_window) + (isNum(c.seen_window) ? ' / ' + fmtInt(c.seen_window) : '') : NA,
+            c.status === 'done' ? badge('good', 'done') : c.status === 'pending' ? badge('info', 'running') : badge('warning', str(c.status)),
+          ];
+        }),
+        { stack: true }
+      )
+    );
+  }
+
   function renderEvents(body, snap) {
     var evs = arr(snap.events).filter(isObj);
     if (!evs.length) {
@@ -1774,7 +1863,7 @@
     $('refresh-state').textContent = text;
   }
   function setAllEmpty(text) {
-    ['status-body', 'account-body', 'positions-body', 'prereg-body', 'shadow-body', 'funnel-body', 'events-body', 'closed-body', 'orders-body'].forEach(function (id) {
+    ['status-body', 'account-body', 'positions-body', 'prereg-body', 'shadow-body', 'funnel-body', 'events-body', 'closed-body', 'orders-body', 'monitoring-body'].forEach(function (id) {
       var b = $(id);
       if (!b) return;
       clear(b);

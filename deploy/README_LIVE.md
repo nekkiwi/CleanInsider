@@ -150,6 +150,42 @@ test (mean B − A net excess; O'Brien–Fleming looks at N = 100 / 200 pairs). 
 offline and uses the per-trade records each daemon caches with its daily report.
 Each daily summary contains a `variant:` line about its own instance only.
 
+## Data-quality monitoring (latency, missed filings, SIP fill check)
+
+Three checks run inside the daemon around the forward test. None of them changes
+a trading decision; their failures are logged only (never counted against the
+broker circuit breaker). Settings: `monitoring:` in `src/live/config.py`
+(defaults; `config/live.yaml` is unchanged).
+
+* **Detection latency** (`src/live/latency.py`): every Form 4 row in `filings`
+  keeps the atom entry's `<updated>`, when a poll first listed it and when its
+  XML was parsed, next to EDGAR's acceptance time. Reported as lag from
+  acceptance for filings in the entry window (09:30 to 15:49 ET), plus how many
+  were parsed after the 10-minute entry deadline.
+* **Missed-filing audit** (`src/live/coverage.py`): outside regular hours, for
+  each past trading day, the SEC daily index (`form.YYYYMMDD.idx`) is compared
+  with what the daemon recorded. Each missed original Form 4 is classified:
+  outside the entry window, in the window but not a purchase, a purchase the
+  rule rejects, or **qualifying** (passes every rule filter; cooldown/capacity
+  ignored). A missed qualifying filing sends one ntfy WARNING. Missed filings
+  are never written to `events`/`signals`, so they never affect live trading.
+  The index is published after the day ends; the audit retries every 30 min
+  and gives up after `coverage_give_up_days`.
+* **SIP fill check** (`src/live/fill_audit.py`): 16+ minutes after each entry
+  (filled or not) and each exit, the paper fill is compared with the historical
+  SIP NBBO (and SIP minute bars over the order's life). "Paper edge" > 0 means
+  the paper fill beat the real touch; an unfilled entry where SIP traded
+  through the limit is a fill paper may have missed. Complements the prereg
+  tracker's 5-minute-VWAP shortfall.
+
+Where to see them: the daily ntfy summary, the dashboard card "10. Data
+quality", and the CLI (`--db` = a decrypted state snapshot):
+
+```
+python run_live.py monitoring-report [--db live.plain.db] [--days 20] [--json]
+python run_live.py monitoring-run [--db live.plain.db]   # run both audits now (SEC + Alpaca data)
+```
+
 ## Cash sweep (T-bill ETF, optional)
 
 `cash_sweep.enabled: true` parks idle cash in a T-bill ETF (`SGOV`, fallback `BIL`).

@@ -33,6 +33,7 @@ from src.live.control import (
     safe_id,
     set_kill,
 )
+from src.live.coverage import CoverageAuditor, coverage_lines
 from src.live.dashboard import (
     AlertLog,
     AlertRecordingNotifier,
@@ -41,6 +42,8 @@ from src.live.dashboard import (
 )
 from src.live.edgar_feed import FetchResult
 from src.live.execution import ExecutionEngine
+from src.live.fill_audit import FillAuditor, fill_audit_report
+from src.live.latency import latency_report
 from src.live.logging_setup import STATUS_LOGGER
 from src.live.market_calendar import ET, Clock, MarketCalendar, to_et
 from src.live.market_data import MarketData
@@ -167,6 +170,7 @@ class LiveDaemon:
         sleep: Callable[[float], None] = time.sleep,
         control: ControlPlane | None = None,
         lease_held: bool = False,
+        edgar_client: object | None = None,
     ) -> None:
         self.cfg = cfg
         self.store = store
@@ -215,6 +219,14 @@ class LiveDaemon:
         self.dashboard = DashboardPublisher(
             cfg, self._dashboard_snapshot, self.notifier, store, clock
         )
+        # data-quality monitoring (never changes a trading decision; errors are
+        # logged, never counted against the broker circuit breaker)
+        self.coverage = (
+            CoverageAuditor(cfg, store, edgar_client, market_data, cal, self.notifier, clock)  # type: ignore[arg-type]
+            if edgar_client is not None
+            else None
+        )
+        self.fill_auditor = FillAuditor(cfg, store, market_data, clock)
 
     # ------------------------------------------------------------------ #
     def request_stop(self, *_: object) -> None:
@@ -240,6 +252,14 @@ class LiveDaemon:
 
     # ------------------------------------------------------------------ #
     # lifecycle
+    def _guard_monitor(self, name: str, fn: Callable[[], object]) -> None:
+        """Monitoring tasks: a failure is logged and nothing else (no risk /
+        breaker accounting, no alert spam)."""
+        try:
+            fn()
+        except Exception:  # noqa: BLE001 - monitoring must never affect trading
+            log.warning("monitoring task failed", extra={"task": name}, exc_info=True)
+
     # ------------------------------------------------------------------ #
     def acquire_lease(self) -> bool:
         st = acquire_control_lease(
@@ -503,6 +523,15 @@ class LiveDaemon:
             self._guard("daily_report", lambda: self.daily_report(today))
         if self._due("state_push", self.cfg.state_sync.push_interval_min * 60, now):
             self._push_state("periodic")
+        mcfg = self.cfg.monitoring
+        if (
+            self.coverage is not None
+            and not self.cal.is_regular_hours(now)
+            and self._due("coverage", mcfg.coverage_step_interval_s, now)
+        ):
+            self._guard_monitor("coverage", self.coverage.step)
+        if self._due("fill_audit", mcfg.fill_audit_interval_s, now):
+            self._guard_monitor("fill_audit", self.fill_auditor.run)
         if self.dashboard.enabled:
             if self._due("dashboard", self.cfg.dashboard.push_interval_s, now):
                 self._guard("dashboard", lambda: self.dashboard.push("periodic"))
@@ -633,9 +662,10 @@ class LiveDaemon:
 
     def handle_filing(self, r: FetchResult) -> Optional[SignalRow]:
         acc = r.entry.accession
+        timing = {"feed_updated": r.entry.updated, "feed_seen_at": r.seen_at}
         if r.error or r.filing is None:
             self.store.record_filing(
-                acc, "parse_error", error=(r.error or "no filing")[:500]
+                acc, "parse_error", error=(r.error or "no filing")[:500], **timing
             )
             return None
         f = r.filing
@@ -650,6 +680,8 @@ class LiveDaemon:
             issuer_name=f.issuer_name,
             accepted_at=f.accepted_at,
             document_type=f.document_type,
+            fetched_at=r.fetched_at,
+            **timing,
         )
         if ev is None:
             return None
@@ -819,12 +851,42 @@ class LiveDaemon:
             lines.append(f"equity: unavailable ({e})")
         lines += self._prereg_lines()
         lines += self._shadow_lines()
+        lines += self._monitoring_lines(day)
         self.notifier.send(alert_daily_summary(lines, day.isoformat()))
         log.info("daily report", extra={"lines": lines})
         self.store.kv_set(key, day.isoformat())
         # fresh prereg / shadow numbers on the dashboard (deferred if busy)
         self._guard("dashboard", lambda: self.dashboard.push("daily_report"))
         return True
+
+    def _monitoring_lines(self, day: date) -> list[str]:
+        """Latency (today), missed-filing audit and SIP fill check lines for
+        the daily report; never breaks the report."""
+        out: list[str] = []
+        start = datetime.combine(day, datetime.min.time(), ET)
+        try:
+            out += latency_report(
+                self.store,
+                self.cal,
+                start,
+                start + timedelta(days=1),
+                entry_window_min=self.cfg.execution.cancel_unfilled_after_min,
+                last_before_close_min=self.cfg.strategy.last_acceptance_before_close_min,
+            ).lines()
+        except Exception:  # noqa: BLE001 - informational only
+            log.warning("latency summary failed", exc_info=True)
+        since = day - timedelta(days=self.cfg.monitoring.report_days)
+        try:
+            out += coverage_lines(self.store, since)
+        except Exception:  # noqa: BLE001
+            log.warning("coverage summary failed", exc_info=True)
+        try:
+            out += fill_audit_report(
+                self.store, datetime.combine(since, datetime.min.time(), ET)
+            ).lines()
+        except Exception:  # noqa: BLE001
+            log.warning("fill audit summary failed", exc_info=True)
+        return out
 
     def _dashboard_snapshot(self, reason: str, push_state: dict) -> dict:
         """Read-only snapshot for the private dashboard (src/live/dashboard.py):

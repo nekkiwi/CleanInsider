@@ -23,6 +23,7 @@ parameters or stop rule while the test runs** — `tests/live/test_prereg.py` pi
 |---|---|
 | `src/live/` | v2 live daemon (`run_live.py`): EDGAR atom poller → Form 4 XML parser → signal rule → Alpaca execution/OCO/time exits, SQLite store, control plane (kill switch / flatten / lease), notifications, pre-registered tracker (`prereg.py`) |
 | `src/research/` | v2 research: OpenInsider row scraper, point-in-time events (`events.py`), Alpaca SIP bar store (`bars.py`, `market.py`), honest backtester (`backtest_v2.py`), live/research parity replay (`live_parity.py`), ML challenger (`ml/`) |
+| `src/live/latency.py`, `coverage.py`, `fill_audit.py` | data-quality monitoring, never read by the trading path: detection lag per filing, missed-filing audit vs the SEC daily index (outside RTH), paper fills vs historical SIP; daily summary, dashboard card 10, `run_live.py monitoring-report` / `monitoring-run` (`deploy/README_LIVE.md`) |
 | `src/live/shadow.py` | shadow variants B/C replayed on A's realised fills (conservative minute-bar OCO model + calibration vs A); `run_live.py shadow-report`, one guarded line in A's daily summary (`docs/PREREGISTRATION_B.md`, `_C.md`) |
 | `src/common/` | logic shared by research and live (`insider_roles.py`: the CEO/CFO regexes) — never fork it |
 | `scripts/research/` | research pipeline scripts (`build_bar_store.py`, `build_events.py`, `run_latency_study.py`, `tpsl_grid.py`, `ml/`, expectation scripts, source-parity fixture fetch) |

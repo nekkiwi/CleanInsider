@@ -9,6 +9,8 @@
   python run_live.py ab-report --a-db a.plain.db --b-db b.plain.db [--json]
   python run_live.py shadow-report [--db live.plain.db] [--variants B,C] [--json]
   python run_live.py dashboard-snapshot [--db live.plain.db] [--out f.json] [--push]
+  python run_live.py monitoring-report [--db live.plain.db] [--days 20] [--json]
+  python run_live.py monitoring-run [--db live.plain.db] [--max-steps 500]
   python run_live.py gen-state-key
   python run_live.py seal-logs --out live-logs.tar.gz.enc
   python run_live.py decrypt --in live.db --out live.plain.db
@@ -168,7 +170,9 @@ def cmd_run(cfg: LiveConfig, args: argparse.Namespace) -> int:
     store = Store(cfg.storage.db_path)
     k, s = _keys(cfg)
     client = EdgarClient(cfg.sec.user_agent, max_per_second=cfg.sec.max_requests_per_s)
-    poller = EdgarPoller(client, is_known=store.has_filing, feed_url=cfg.sec.feed_url)
+    poller = EdgarPoller(
+        client, is_known=store.has_filing, feed_url=cfg.sec.feed_url, now=clock.now
+    )
     daemon = LiveDaemon(
         cfg,
         store,
@@ -184,6 +188,7 @@ def cmd_run(cfg: LiveConfig, args: argparse.Namespace) -> int:
         exit_when_done=args.exit_when_done,
         control=control,
         lease_held=True,
+        edgar_client=client,
     )
     signal.signal(signal.SIGINT, daemon.request_stop)
     if hasattr(signal, "SIGTERM"):
@@ -507,6 +512,69 @@ def cmd_dashboard_snapshot(cfg: LiveConfig, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_monitoring_report(cfg: LiveConfig, args: argparse.Namespace) -> int:
+    """Detection latency, missed-filing audit and SIP fill check from a local
+    (decrypted) store. Read-only, no network."""
+    from src.live.coverage import coverage_lines, coverage_snapshot
+    from src.live.fill_audit import fill_audit_report
+    from src.live.latency import latency_report
+
+    store = Store(Path(args.db) if args.db else cfg.storage.db_path)
+    now = datetime.now(timezone.utc)
+    today = now.astimezone(ET).date()
+    since = today - timedelta(days=args.days)
+    start = datetime.combine(since, time(0), ET)
+    lat = latency_report(
+        store,
+        MarketCalendar(),
+        start,
+        now,
+        entry_window_min=cfg.execution.cancel_unfilled_after_min,
+        last_before_close_min=cfg.strategy.last_acceptance_before_close_min,
+    )
+    fills = fill_audit_report(store, start)
+    lines = lat.lines() + coverage_lines(store, since) + fills.lines()
+    if args.json:
+        out = {
+            "since": since.isoformat(),
+            "latency": lat.to_dict(),
+            "coverage": coverage_snapshot(store, since),
+            "fill_audit": fills.to_dict(),
+            "summary": lines,
+        }
+        print(json.dumps(out, indent=2, default=str))
+    else:
+        print("\n".join(lines))
+    store.close()
+    return 0
+
+
+def cmd_monitoring_run(cfg: LiveConfig, args: argparse.Namespace) -> int:
+    """Run the missed-filing audit (SEC daily index, outside regular hours
+    only) and the SIP fill check now, against a local store. Network: SEC +
+    Alpaca market data. Never places or changes orders."""
+    from src.live.coverage import CoverageAuditor
+    from src.live.edgar_feed import EdgarClient
+    from src.live.fill_audit import FillAuditor
+    from src.live.market_data import AlpacaMarketData
+
+    store = Store(Path(args.db) if args.db else cfg.storage.db_path)
+    k, s = _keys(cfg)
+    md = AlpacaMarketData(k, s)
+    clock = SystemClock()
+    client = EdgarClient(cfg.sec.user_agent, max_per_second=cfg.sec.max_requests_per_s)
+    auditor = CoverageAuditor(
+        cfg, store, client, md, MarketCalendar(), _notifier(cfg), clock
+    )
+    steps = 0
+    while steps < args.max_steps and auditor.step():
+        steps += 1
+    audited = FillAuditor(cfg, store, md, clock).run()
+    print(json.dumps({"coverage_steps": steps, "fill_audits": audited}))
+    store.close()
+    return 0
+
+
 def cmd_gen_state_key(cfg: LiveConfig, args: argparse.Namespace) -> int:
     """Print a new STATE_ENCRYPTION_KEY. Store it as a repo secret AND in a
     password manager: without it the live-state snapshot cannot be restored."""
@@ -640,6 +708,19 @@ def build_parser() -> argparse.ArgumentParser:
     ds.add_argument(
         "--broker", action="store_true", help="include live account/positions"
     )
+    mr = sub.add_parser(
+        "monitoring-report",
+        help="detection latency, missed-filing audit, SIP fill check (read-only)",
+    )
+    mr.add_argument("--db", default=None, help="(decrypted) live.db")
+    mr.add_argument("--days", type=int, default=20, help="look back N days")
+    mr.add_argument("--json", action="store_true", help="full JSON output")
+    mu = sub.add_parser(
+        "monitoring-run",
+        help="run the missed-filing audit + SIP fill check now (local store)",
+    )
+    mu.add_argument("--db", default=None, help="(decrypted) live.db")
+    mu.add_argument("--max-steps", type=int, default=500)
     gk = sub.add_parser(
         "gen-state-key", help="print a new STATE_ENCRYPTION_KEY (AES-256-GCM)"
     )
@@ -659,7 +740,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--started", type=int, required=True, help="session start, unix epoch s"
     )
     # allow --config after the subcommand too
-    for sp in (r, st, k, rp, f, pr, ab, sh, ds, gk, sl, dc, ch):
+    for sp in (r, st, k, rp, f, pr, ab, sh, ds, mr, mu, gk, sl, dc, ch):
         sp.add_argument("--config", default=argparse.SUPPRESS)
     return p
 
@@ -690,6 +771,8 @@ def main(argv: list[str] | None = None) -> int:
         "ab-report": cmd_ab_report,
         "shadow-report": cmd_shadow_report,
         "dashboard-snapshot": cmd_dashboard_snapshot,
+        "monitoring-report": cmd_monitoring_report,
+        "monitoring-run": cmd_monitoring_run,
         "gen-state-key": cmd_gen_state_key,
         "seal-logs": cmd_seal_logs,
         "decrypt": cmd_decrypt,

@@ -22,7 +22,7 @@ import xml.etree.ElementTree as ET
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
@@ -41,8 +41,11 @@ __all__ = [
     "FeedParseError",
     "FetchResult",
     "RateLimiter",
+    "daily_index_url",
+    "filing_index_url",
     "filter_new_form4",
     "parse_atom",
+    "parse_daily_form4_index",
     "parse_filing_index",
 ]
 
@@ -413,6 +416,10 @@ class FetchResult:
     entry: AtomEntry
     filing: Form4Filing | None
     error: str | None
+    # detection latency (monitoring): when the poll that listed this entry got
+    # the feed, and when the index page + XML were fetched and parsed
+    seen_at: datetime | None = None
+    fetched_at: datetime | None = None
 
 
 class EdgarPoller:
@@ -434,8 +441,10 @@ class EdgarPoller:
         logger: logging.Logger | None = None,
         seen_cache_size: int = 20_000,
         max_attempts_per_filing: int = 3,
+        now: Callable[[], datetime] | None = None,
     ) -> None:
         self._client = client
+        self._now = now or (lambda: datetime.now(timezone.utc))
         self._is_known = is_known
         self._feed_url = feed_url
         self._log = logger if logger is not None else logging.getLogger(__name__)
@@ -488,6 +497,7 @@ class EdgarPoller:
             FeedParseError: the feed document could not be parsed.
         """
         entries = parse_atom(self._client.get(self._feed_url))
+        seen_at = self._now()
         new_entries = filter_new_form4(entries, self._known)
         results: list[FetchResult] = []
         for entry in new_entries:
@@ -514,5 +524,51 @@ class EdgarPoller:
                 self._record_transient_failure(entry.accession)
             else:
                 self._remember(entry.accession)
-            results.append(FetchResult(entry=entry, filing=filing, error=error))
+            results.append(
+                FetchResult(
+                    entry=entry,
+                    filing=filing,
+                    error=error,
+                    seen_at=seen_at,
+                    fetched_at=self._now(),
+                )
+            )
         return results
+
+
+# ---------------------------------------------------------------------------
+# EDGAR daily index (missed-filing audit, src/live/coverage.py)
+# ---------------------------------------------------------------------------
+_IDX_FILE_RE = re.compile(r"edgar/data/(\d+)/" + _ACC_DASHED + r"\.txt\s*$")
+
+
+def daily_index_url(day: date, base_url: str = SEC_BASE_URL) -> str:
+    """``form.YYYYMMDD.idx``: every filing of one EDGAR business day, sorted by
+    form type; published after the day ends (fetch it the next morning)."""
+    q = (day.month - 1) // 3 + 1
+    return (
+        f"{base_url}/Archives/edgar/daily-index/{day.year}/QTR{q}/"
+        f"form.{day.strftime('%Y%m%d')}.idx"
+    )
+
+
+def filing_index_url(cik: str, accession: str, base_url: str = SEC_BASE_URL) -> str:
+    folder = accession.replace("-", "")
+    return f"{base_url}/Archives/edgar/data/{int(cik)}/{folder}/{accession}-index.htm"
+
+
+def parse_daily_form4_index(text: str) -> dict[str, str]:
+    """Original Form 4 filings (not ``4/A``) in a ``form.*.idx`` file:
+    ``{accession: cik}``. Each filing is listed once per filer (issuer and
+    reporting owner); the first row wins. Rows are fixed-width with the form
+    type first and the archive path (``edgar/data/<cik>/<accession>.txt``) last.
+    """
+    out: dict[str, str] = {}
+    for line in (text or "").splitlines():
+        parts = line.split(None, 1)
+        if not parts or parts[0] != "4":
+            continue
+        m = _IDX_FILE_RE.search(line)
+        if m and m.group(2) not in out:
+            out[m.group(2)] = m.group(1)
+    return out

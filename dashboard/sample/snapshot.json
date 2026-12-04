@@ -238,5 +238,25 @@
     {"ts": "2026-12-04T16:38:31+00:00", "severity": "info", "title": "SIGNAL FAKE6", "tags": ["signal"]},
     {"ts": "2026-12-04T15:25:40+00:00", "severity": "low", "title": "Daemon started (PAPER)", "tags": ["start"]}
   ],
-  "dashboard": {"last_push_ok": "2026-12-04T17:37:00+00:00", "consecutive_failures": 0}
+  "dashboard": {"last_push_ok": "2026-12-04T17:37:00+00:00", "consecutive_failures": 0, "clock_skew_s": 0.3, "clock_warn_s": 2.0},
+  "monitoring": {
+    "available": true,
+    "report_days": 20,
+    "latency_today": {
+      "start": "2026-12-04T00:00:00-05:00", "end": "2026-12-05T00:00:00-05:00",
+      "n_filings": 412, "n_window": 97, "late_window": 0, "entry_window_s": 600.0,
+      "feed_lag": {"n": 412, "median_s": 1.0, "p90_s": 3.0, "max_s": 41.0},
+      "detect_all": {"n": 412, "median_s": 9.0, "p90_s": 16.0, "max_s": 95.0},
+      "detect_window": {"n": 97, "median_s": 8.0, "p90_s": 15.0, "max_s": 61.0},
+      "fetch_window": {"n": 97, "median_s": 10.0, "p90_s": 18.0, "max_s": 64.0},
+      "decision": {"n": 1, "median_s": 11.0, "p90_s": 11.0, "max_s": 11.0},
+      "submit": {"n": 1, "median_s": 12.0, "p90_s": 12.0, "max_s": 12.0},
+      "fill": {"n": 1, "median_s": 13.0, "p90_s": 13.0, "max_s": 13.0}
+    },
+    "coverage": [
+      {"day": "2026-12-02", "status": "done", "index_form4": 731, "seen": 690, "missing": 41, "outside": 38, "window": {"not_purchase": 3, "purchase": 0, "qualifying": 0}, "unresolved": 0, "seen_window": 171, "late_window": 2, "seen_error": 1, "missed_qualifying": []},
+      {"day": "2026-12-03", "status": "done", "index_form4": 802, "seen": 744, "missing": 58, "outside": 31, "window": {"not_purchase": 24, "purchase": 2, "qualifying": 1}, "unresolved": 0, "seen_window": 160, "late_window": 0, "seen_error": 0, "missed_qualifying": [{"ticker": "FAKE9", "accepted_at": "2026-12-03T15:41:07-05:00"}]}
+    ],
+    "fill_audit": {"entries_filled": 3, "entries_unfilled": 1, "unfilled_touched": 0, "fills_below_sip_low": 0, "entry_edge_median_bps": 2.1, "entry_edge_mean_bps": 3.4, "entry_shortfall_median_bps": 4.0, "exits": 2, "exit_edge_median_bps": 1.2, "exit_edge_mean_bps": 5.9, "exits_above_sip_high": 0, "errors": 0}
+  }
 }

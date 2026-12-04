@@ -247,6 +247,38 @@ class AlpacaMarketData:
             if start <= b.timestamp < end
         ]
 
+    def sip_quote_at(
+        self, symbol: str, at: datetime, lookback_s: float = 120.0
+    ) -> Optional[Quote]:
+        """Last historical SIP NBBO quote at or before ``at`` (within
+        ``lookback_s``). Monitoring only: ``at`` must be >= 15 min old on the
+        free plan."""
+        from alpaca.common.enums import Sort
+        from alpaca.data.enums import DataFeed
+        from alpaca.data.requests import StockQuotesRequest
+
+        req = StockQuotesRequest(
+            symbol_or_symbols=symbol,
+            start=at - timedelta(seconds=lookback_s),
+            end=at,
+            limit=1,
+            sort=Sort.DESC,
+            feed=DataFeed.SIP,
+        )
+        qs = self._guard("sip_quotes", self._client.get_stock_quotes, req)
+        data = getattr(qs, "data", {}) or {}
+        rows = [q for q in data.get(symbol, []) if q.timestamp <= at]
+        if not rows:
+            return None
+        q = max(rows, key=lambda r: r.timestamp)
+        return Quote(
+            bid=float(q.bid_price or 0),
+            ask=float(q.ask_price or 0),
+            bid_size=float(q.bid_size or 0),
+            ask_size=float(q.ask_size or 0),
+            ts=q.timestamp,
+        )
+
     def live_snapshot(self, symbol: str) -> LiveSnapshot:
         from alpaca.data.enums import DataFeed
         from alpaca.data.requests import (

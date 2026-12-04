@@ -672,6 +672,38 @@ def _section(name: str, fn: Callable[[], Any], default: Any) -> Any:
         return default
 
 
+def _monitoring(
+    cfg, store: Store, cal: MarketCalendar, now: datetime
+) -> dict:  # noqa: ANN001
+    """Data quality: detection latency (today, ET), missed-filing audit and
+    SIP fill check (last ``monitoring.report_days``). Store reads only."""
+    from src.live.coverage import coverage_snapshot
+    from src.live.fill_audit import fill_audit_report
+    from src.live.latency import latency_report
+
+    day = to_et(now).date()
+    start = datetime.combine(day, datetime.min.time(), ET)
+    since = day - timedelta(days=cfg.monitoring.report_days)
+    lat = latency_report(
+        store,
+        cal,
+        start,
+        start + timedelta(days=1),
+        entry_window_min=cfg.execution.cancel_unfilled_after_min,
+        last_before_close_min=cfg.strategy.last_acceptance_before_close_min,
+    ).to_dict()
+    lat.pop("worst", None)  # accession ids stay in the CLI report
+    return {
+        "available": True,
+        "report_days": cfg.monitoring.report_days,
+        "latency_today": lat,
+        "coverage": coverage_snapshot(store, since),
+        "fill_audit": fill_audit_report(
+            store, datetime.combine(since, datetime.min.time(), ET)
+        ).to_dict(),
+    }
+
+
 def build_snapshot(
     cfg,  # noqa: ANN001 - LiveConfig
     store: Store,
@@ -719,11 +751,18 @@ def build_snapshot(
             "shadow", lambda: _shadow(cfg, store, now), {"available": False}
         ),
         "funnel": _section("funnel", lambda: _funnel(store, now), {}),
+        "monitoring": _section(
+            "monitoring",
+            lambda: _monitoring(cfg, store, cal, now),
+            {"available": False},
+        ),
         "events": _section("events", lambda: _events(store, now, dcfg.max_events), []),
         "alerts": _section("alerts", lambda: _alerts(store, alert_log), []),
         "dashboard": {
             "last_push_ok": None,
             "consecutive_failures": 0,
+            "clock_skew_s": None,
+            "clock_warn_s": CLOCK_WARN_S,
             **(push_state or {}),
         },
     }

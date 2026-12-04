@@ -57,6 +57,7 @@ class FakeMarketData:
         self.bar_calls = 0
         self.minute: dict[str, list[IntradayBar]] = {}
         self.minute_calls = 0
+        self.sip: dict[str, list[Quote]] = {}  # historical SIP quotes
 
     def liquid(self, symbol: str, price: float = 50.0, volume: float = 1e6) -> None:
         start = date(2026, 1, 1)
@@ -82,6 +83,14 @@ class FakeMarketData:
     ) -> list[IntradayBar]:
         self.minute_calls += 1
         return [b for b in self.minute.get(symbol, []) if start <= b.ts < end]
+
+    def sip_quote_at(self, symbol: str, at: datetime, lookback_s: float = 120.0):
+        rows = [
+            q
+            for q in self.sip.get(symbol, [])
+            if at - timedelta(seconds=lookback_s) <= q.ts <= at
+        ]
+        return max(rows, key=lambda q: q.ts) if rows else None
 
     def live_snapshot(self, symbol: str) -> LiveSnapshot:
         snap = self.snaps.get(symbol, LiveSnapshot(None, None, None))

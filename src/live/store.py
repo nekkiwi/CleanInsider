@@ -133,6 +133,40 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX ix_sweep_day ON sweep_orders(day, direction);
     """,
+    # v5: monitoring only (never read by the trading path).
+    #  * detection latency per filing: the atom entry's own timestamp, when a
+    #    poll first listed it, when its XML was parsed (src/live/latency.py)
+    #  * missed-filing audit against the EDGAR daily index (src/live/coverage.py)
+    #  * paper fills vs historical SIP quotes / bars (src/live/fill_audit.py)
+    """
+    ALTER TABLE filings ADD COLUMN feed_updated TEXT;
+    ALTER TABLE filings ADD COLUMN feed_seen_at TEXT;
+    ALTER TABLE filings ADD COLUMN fetched_at TEXT;
+    CREATE INDEX ix_filings_accepted ON filings(accepted_at);
+    CREATE TABLE coverage_days (
+        day TEXT PRIMARY KEY,
+        status TEXT NOT NULL,             -- pending | done | unavailable
+        summary TEXT NOT NULL,            -- JSON
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE fill_audit (
+        key TEXT PRIMARY KEY,             -- entry:<coid> | exit:<entry coid>
+        kind TEXT NOT NULL,               -- entry | exit
+        symbol TEXT NOT NULL,
+        side TEXT NOT NULL,
+        outcome TEXT NOT NULL,            -- filled | unfilled | error
+        ref_at TEXT, fill_at TEXT, end_at TEXT,
+        fill_price REAL, limit_price REAL,
+        sip_bid_ref REAL, sip_ask_ref REAL,
+        sip_bid_fill REAL, sip_ask_fill REAL,
+        paper_edge_bps REAL,              -- + = paper fill better than SIP touch
+        shortfall_ref_bps REAL,           -- fill vs SIP touch at ref time
+        touched INTEGER,                  -- SIP traded through the limit in window
+        window_low REAL, window_high REAL,
+        source TEXT, detail TEXT, error TEXT,
+        audited_at TEXT NOT NULL
+    );
+    """,
 ]
 
 TERMINAL_ORDER_STATUSES = frozenset(
@@ -264,6 +298,20 @@ class SweepOrderRow:
 
 
 @dataclass(frozen=True)
+class FilingTiming:
+    """Detection timestamps of one filing (monitoring; src/live/latency.py)."""
+
+    accession: str
+    ticker: str | None
+    status: str
+    accepted_at: datetime
+    feed_updated: datetime | None  # the atom entry's own <updated>
+    feed_seen_at: datetime | None  # the poll that first listed it
+    fetched_at: datetime | None  # index page + XML fetched and parsed
+    recorded_at: datetime | None  # row written (seen_at column)
+
+
+@dataclass(frozen=True)
 class KillSwitchState:
     active: bool
     reason: str | None
@@ -366,15 +414,23 @@ class Store:
         document_type: str | None = None,
         error: str | None = None,
         seen_at: datetime | None = None,
+        feed_updated: datetime | None = None,
+        feed_seen_at: datetime | None = None,
+        fetched_at: datetime | None = None,
     ) -> None:
+        # latency columns keep the FIRST value written (first sighting)
         self._x(
             """INSERT INTO filings (accession, ticker, issuer_cik, issuer_name,
-                   accepted_at, document_type, status, error, seen_at)
-               VALUES (?,?,?,?,?,?,?,?,?)
+                   accepted_at, document_type, status, error, seen_at,
+                   feed_updated, feed_seen_at, fetched_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(accession) DO UPDATE SET
                    status=excluded.status, error=excluded.error,
                    ticker=COALESCE(excluded.ticker, filings.ticker),
-                   accepted_at=COALESCE(excluded.accepted_at, filings.accepted_at)""",
+                   accepted_at=COALESCE(excluded.accepted_at, filings.accepted_at),
+                   feed_updated=COALESCE(filings.feed_updated, excluded.feed_updated),
+                   feed_seen_at=COALESCE(filings.feed_seen_at, excluded.feed_seen_at),
+                   fetched_at=COALESCE(filings.fetched_at, excluded.fetched_at)""",
             (
                 accession,
                 ticker,
@@ -385,8 +441,42 @@ class Store:
                 status,
                 error,
                 iso(seen_at or utcnow()),
+                iso(feed_updated),
+                iso(feed_seen_at),
+                iso(fetched_at),
             ),
         )
+
+    def filing_status(self, accession: str) -> str | None:
+        rows = self._q("SELECT status FROM filings WHERE accession=?", (accession,))
+        return str(rows[0]["status"]) if rows else None
+
+    def filing_timings(self, start: datetime, end: datetime) -> list[FilingTiming]:
+        """Filings ACCEPTED in [start, end) with their detection timestamps."""
+        rows = self._q(
+            """SELECT accession, ticker, status, accepted_at, feed_updated,
+                      feed_seen_at, fetched_at, seen_at
+               FROM filings WHERE accepted_at>=? AND accepted_at<?
+               ORDER BY accepted_at""",
+            (iso(start), iso(end)),
+        )
+        return [
+            FilingTiming(
+                accession=r["accession"],
+                ticker=r["ticker"],
+                status=r["status"],
+                accepted_at=parse_iso(r["accepted_at"]),  # type: ignore[arg-type]
+                feed_updated=parse_iso(r["feed_updated"]),
+                feed_seen_at=parse_iso(r["feed_seen_at"]),
+                fetched_at=parse_iso(r["fetched_at"]),
+                recorded_at=parse_iso(r["seen_at"]),
+            )
+            for r in rows
+        ]
+
+    def first_filing_seen_at(self) -> datetime | None:
+        rows = self._q("SELECT MIN(seen_at) AS t FROM filings")
+        return parse_iso(rows[0]["t"]) if rows and rows[0]["t"] else None
 
     def upsert_event(self, e: EventRow) -> None:
         self._x(
@@ -930,6 +1020,71 @@ class Store:
             "SELECT * FROM sweep_orders WHERE client_order_id=?", (client_order_id,)
         )
         return _sweep(rows[0]) if rows else None
+
+    # ------------------------------------------------------------------ #
+    # monitoring: missed-filing audit + SIP fill audit
+    # ------------------------------------------------------------------ #
+    def coverage_day(self, day: date) -> tuple[str, dict] | None:
+        rows = self._q(
+            "SELECT status, summary FROM coverage_days WHERE day=?", (day.isoformat(),)
+        )
+        if not rows:
+            return None
+        return str(rows[0]["status"]), json.loads(rows[0]["summary"])
+
+    def set_coverage_day(
+        self, day: date, status: str, summary: dict, now: datetime
+    ) -> None:
+        self._x(
+            """INSERT INTO coverage_days VALUES (?,?,?,?)
+               ON CONFLICT(day) DO UPDATE SET status=excluded.status,
+                   summary=excluded.summary, updated_at=excluded.updated_at""",
+            (day.isoformat(), status, json.dumps(summary, sort_keys=True), iso(now)),
+        )
+
+    def coverage_days(self, since: date) -> list[tuple[date, str, dict]]:
+        rows = self._q(
+            "SELECT day, status, summary FROM coverage_days WHERE day>=? ORDER BY day",
+            (since.isoformat(),),
+        )
+        return [
+            (date.fromisoformat(r["day"]), str(r["status"]), json.loads(r["summary"]))
+            for r in rows
+        ]
+
+    def has_fill_audit(self, key: str) -> bool:
+        return bool(self._q("SELECT 1 FROM fill_audit WHERE key=?", (key,)))
+
+    def upsert_fill_audit(self, row: dict) -> None:
+        cols = [
+            "key", "kind", "symbol", "side", "outcome", "ref_at", "fill_at",
+            "end_at", "fill_price", "limit_price", "sip_bid_ref", "sip_ask_ref",
+            "sip_bid_fill", "sip_ask_fill", "paper_edge_bps", "shortfall_ref_bps",
+            "touched", "window_low", "window_high", "source", "detail", "error",
+            "audited_at",
+        ]  # fmt: skip
+        vals = []
+        for c in cols:
+            v = row.get(c)
+            if isinstance(v, datetime):
+                v = iso(v)
+            elif isinstance(v, bool):
+                v = int(v)
+            vals.append(v)
+        updates = ", ".join(f"{c}=excluded.{c}" for c in cols[1:])
+        self._x(
+            f"INSERT INTO fill_audit ({', '.join(cols)}) VALUES "
+            f"({', '.join('?' * len(cols))}) ON CONFLICT(key) DO UPDATE SET {updates}",
+            tuple(vals),
+        )
+
+    def fill_audits(self, since: datetime) -> list[dict]:
+        rows = self._q(
+            """SELECT * FROM fill_audit WHERE COALESCE(fill_at, end_at, ref_at)>=?
+               ORDER BY COALESCE(fill_at, end_at, ref_at)""",
+            (iso(since),),
+        )
+        return [dict(r) for r in rows]
 
     def kv_get(self, key: str) -> str | None:
         rows = self._q("SELECT value FROM kv WHERE key=?", (key,))
