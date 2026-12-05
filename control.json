@@ -1,0 +1,16 @@
+{
+  "flatten_done_id": null,
+  "flatten_include_sweep": false,
+  "flatten_request_id": null,
+  "flatten_requested_at": null,
+  "flatten_requested_by": null,
+  "kill_reason": null,
+  "kill_reset_at": null,
+  "kill_reset_by": null,
+  "kill_set_at": null,
+  "kill_set_by": null,
+  "kill_switch": false,
+  "lease": null,
+  "lease_released_at": "2026-12-05T02:43:23.390558+00:00",
+  "version": 1
+}
