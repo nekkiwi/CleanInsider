@@ -1,0 +1,4 @@
+criterion,value,threshold,pass
+1_median_names_with_both_signals,593.0,700.0,False
+2_share_top1000_2016-01_no_bar_after_2026-06-30,0.296,0.15,True
+3_delisted_large_caps_found,18.0,16.0,True

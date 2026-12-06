@@ -1,0 +1,6 @@
+config,verdict,unfunded0,cagr_is,cagr_ho,maxdd,G1,G2,G3,G4,unfunded_is,unfunded_ho,trade_list_match,d_sharpe_is,holm_reject,d_sharpe_ho,maxdd_is,maxdd_spy_is,lh_dd_2000,lh_dd_2007,feasible,boot_p,recommended
+A+S1,GO,True,True,True,True,,,,,,,,,,,,,,,,,False
+A+S2a,NO-GO,,,,,True,False,False,True,0.0,0.0,True,-0.0072853023599014355,False,-0.15887542915930264,-0.12134502288906024,-0.20579852110039254,-0.0293,-0.0895,False,0.5347,False
+A+S2b,NO-GO,,,,,False,False,False,True,1.0,0.0,True,-0.0625896695851682,False,-0.16770357913191103,-0.1402718193429685,-0.20579852110039254,-0.0205,-0.0777,False,0.6413,False
+A+S3a,INCONCLUSIVE,,,,,False,False,False,False,1.0,0.0,True,-0.16637406394939014,False,-0.7877421825440418,-0.22475350153276263,-0.20579852110039254,-0.2511,-0.3339,False,0.7146,False
+A+S3b,NO-GO,,,,,False,False,False,False,1.0,0.0,True,-0.003749743374476977,False,-0.4233137637619113,-0.19615137325380927,-0.20579852110039254,-0.2511,-0.3339,False,0.5057,False
