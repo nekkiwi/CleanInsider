@@ -1,0 +1,5 @@
+group,scope,n_sampled,n_used,n_company_tickers,share_max30_pre,share_max30_straddle,share_max30_post,null_share_pre_straddle_post,median_abs_ret_pre30_bps,median_abs_ret_post30_bps,share_post_gt_pre
+control,all,300,200,0,0.46,0.24,0.3,0.337/0.315/0.348,24.41,28.1,0.51
+item_2.02,all,300,180,0,0.4833,0.2611,0.2556,0.337/0.315/0.348,42.27,38.51,0.4889
+control,full_rth,300,164,0,0.4451,0.2317,0.3232,0.337/0.315/0.348,23.55,28.59,0.5488
+item_2.02,full_rth,300,137,0,0.4599,0.2701,0.2701,0.337/0.315/0.348,41.39,33.66,0.4964

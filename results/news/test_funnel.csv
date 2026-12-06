@@ -1,0 +1,21 @@
+key,value
+factor_guard_rows_d5_h5,13
+rule_events,4663
+h1ab_no_cik,0
+h1ab_cik_method,{'issuer_flag': 4652}
+h1c_covered,1391
+h1c_in_span,2004
+universe,30242
+pos,4058
+neg,3757
+signed,7815
+skip_no_daily,0
+skip_no_bar_or_lt_100k,573
+skip_not_rth,0
+skip_no_factor,0
+skip_exit_h0,0
+skip_exit_h5,0
+skip_no_minute_bar_at_all,1
+analyst_patterns,6
+h2_trades_h5,7242
+h2_share_skipped_liquidity,0.0733
