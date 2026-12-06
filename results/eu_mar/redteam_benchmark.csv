@@ -1,0 +1,13 @@
+set,N,mean_bps,ci_lo,ci_hi,p_one_sided,hit
+P1 raw stock return (gross),338,49.5,-29.5,129.3,0.108,0.541
+"P1 excess vs ^OMXSPI (gross, as reported)",338,42.7,-14.7,101.7,0.073,0.559
+P1 excess vs EW universe mean (gross),338,42.2,-10.0,95.5,0.056,0.562
+P1 excess vs universe median (gross),338,50.0,-3.2,103.9,0.033,0.562
+P1 excess vs EW same-turnover-bucket (gross),338,45.6,-7.6,97.6,0.044,0.562
+P1 ^OMXSPI minus EW universe,338,-0.5,-17.3,16.4,0.522,0.497
+P2 raw stock return (gross),1177,45.7,0.6,89.2,0.021,0.539
+"P2 excess vs ^OMXSPI (gross, as reported)",1177,36.0,8.8,63.3,0.004,0.53
+P2 excess vs EW universe mean (gross),1177,37.9,11.0,64.8,0.002,0.531
+P2 excess vs universe median (gross),1177,43.6,17.6,70.1,0.001,0.534
+P2 excess vs EW same-turnover-bucket (gross),1177,40.9,14.4,67.9,0.001,0.531
+P2 ^OMXSPI minus EW universe,1177,1.9,-9.4,14.1,0.374,0.503
