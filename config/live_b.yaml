@@ -85,8 +85,9 @@ execution:
 
 cash_sweep:
   # Idle cash -> T-bill ETF. Cash management only (not part of the
-  # pre-registered rule). Off until the operator flips it; see README_LIVE.
-  enabled: false
+  # pre-registered rule). Enabled 2026-12-07 after results/idle_cash/report.md
+  # (T-bill sleeve GO; risky sleeves NO-GO); mirrors A. See README_LIVE.
+  enabled: true
   symbols: [SGOV, BIL]                 # buy the first with a usable quote
   cash_buffer_pct: 0.15                # ~1.5 slots of free cash for entries
   sweep_in_hysteresis_pct: 0.05

@@ -348,14 +348,18 @@ def test_kill_switch_and_disabled(tmp_path):
     )
 
 
-def test_live_yaml_ships_with_sweep_disabled():
+def test_live_yaml_sweep_enabled_with_one_slot_buffer():
+    # enabled 2026-12-07 (results/idle_cash/report.md): T-bill sleeve only, and
+    # the free-cash buffer must cover at least one full entry slot
     from pathlib import Path
 
     from src.live.config import load_config
 
     cfg = load_config(Path("config/live.yaml"), env={})
-    assert cfg.cash_sweep.enabled is False
+    assert cfg.cash_sweep.enabled is True
     assert cfg.cash_sweep.symbols[0] == "SGOV"
+    assert cfg.cash_sweep.cash_buffer_pct == 0.15
+    assert cfg.cash_sweep.cash_buffer_pct >= cfg.risk.per_name_pct
 
 
 def test_daily_summary_shows_strategy_vs_sweep_and_yield(tmp_path):
