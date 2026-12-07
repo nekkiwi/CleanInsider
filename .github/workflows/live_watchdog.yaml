@@ -14,6 +14,17 @@ name: Live daemon coverage watchdog
 # --check-state also verifies the PUBLIC live-state snapshot is encrypted and
 # opens with the STATE_ENCRYPTION_KEY secret (plaintext / missing or wrong key
 # -> alert before the next daemon session refuses to start).
+#
+# SELF-HEALING: on a coverage gap the watchdog also starts a daemon session
+# (workflow_dispatch of live_daemon.yaml), unless one is already queued or
+# running. A session that refuses to start (wrong key, lease held) exits fast
+# and the next watchdog run tries again, so this is bounded by the trigger rate.
+#
+# TRIGGER: GitHub's own cron is best-effort and has stayed silent for days on
+# this repository (2026-12-07: no scheduled run at all, the daemon missed the
+# open and nothing alerted). The reliable trigger is an EXTERNAL scheduler that
+# POSTs workflow_dispatch for this file every 30 min on weekdays; the crons
+# below are only a second chance. See deploy/README_LIVE.md "External triggers".
 on:
   schedule:
     - cron: '*/30 10-23 * * 1-5'
@@ -26,6 +37,7 @@ concurrency:
 
 permissions:
   contents: read # fetch the live-control(-b) / live-state(-b) branches only
+  actions: write # self-healing: dispatch a daemon session on a coverage gap
 
 jobs:
   watchdog:
@@ -54,6 +66,7 @@ jobs:
           git config user.email "cleaninsider-bot@users.noreply.github.com"
 
       - name: Check lease coverage
+        id: lease
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           NTFY_SERVER: ${{ secrets.NTFY_SERVER }}
@@ -63,10 +76,27 @@ jobs:
           PAPER_MODE: 'true'
         run: python scripts/control_watchdog.py --config config/live.yaml --alert --check-state
 
+      # Only for status coverage_gap (in the poll window, nobody holds the
+      # lease). Never when a session is queued or running: that one is the fix.
+      - name: Restart the daemon on a coverage gap
+        if: failure() && steps.lease.outputs.status == 'coverage_gap'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          others=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow live_daemon.yaml --limit 20 \
+            --json status --jq '[.[] | select(.status != "completed")] | length')
+          if [ "${others:-0}" -gt 0 ]; then
+            echo "a session is already queued/running; not dispatching"
+            exit 0
+          fi
+          gh workflow run live_daemon.yaml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f max_runtime=5h45m
+          echo "dispatched a daemon session"
+
       # Variant B (live_daemon_b.yaml): its own lease on `live-control-b` and
       # snapshot on `live-state-b`. Runs even if the A check failed; skipped
       # until the repository variable LIVE_B_ENABLED is 'true'.
       - name: Check lease coverage (variant B)
+        id: lease_b
         if: always() && vars.LIVE_B_ENABLED == 'true'
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
@@ -76,3 +106,17 @@ jobs:
           STATE_SYNC_BACKEND: git
           PAPER_MODE: 'true'
         run: python scripts/control_watchdog.py --config config/live_b.yaml --alert --check-state
+
+      - name: Restart the daemon on a coverage gap (variant B)
+        if: always() && vars.LIVE_B_ENABLED == 'true' && steps.lease_b.outputs.status == 'coverage_gap'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          others=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow live_daemon_b.yaml --limit 20 \
+            --json status --jq '[.[] | select(.status != "completed")] | length')
+          if [ "${others:-0}" -gt 0 ]; then
+            echo "a session is already queued/running; not dispatching"
+            exit 0
+          fi
+          gh workflow run live_daemon_b.yaml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f max_runtime=5h45m
+          echo "dispatched a daemon session"

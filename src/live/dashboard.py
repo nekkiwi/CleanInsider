@@ -251,9 +251,17 @@ def _status(
 
 
 def _account(
-    store: Store, broker, now: datetime
+    store: Store, broker, now: datetime, cal: Optional[MarketCalendar] = None
 ) -> tuple[dict, dict[str, Any]]:  # noqa: ANN001
     history = store.equity_history()
+    if cal is not None:
+        # A session started on a weekend / holiday (mis-timed trigger) still
+        # records an equity row for the risk checks. It is not an end-of-day
+        # point: keep it out of the chart and the "since" date. Display only;
+        # the store and the high-water mark are untouched.
+        history = [
+            h for h in history if cal.is_trading_day(date.fromisoformat(h["day"]))
+        ]
     start = history[0] if history else None
     acct, positions = None, {}
     if broker is not None:
@@ -721,7 +729,9 @@ def build_snapshot(
     ``dashboard/sample/snapshot.json``). Read-only; never fetches bars."""
     dcfg = cfg.dashboard
     account, broker_pos = _section(
-        "account", lambda: _account(store, broker, now), ({"available": False}, {})
+        "account",
+        lambda: _account(store, broker, now, cal),
+        ({"available": False}, {}),
     )
     prereg, trades = _section(
         "prereg", lambda: _prereg(cfg, store, now), ({"available": False}, [])

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -210,9 +211,29 @@ def main(
     if args.check_state:
         status = check_state(args.config, status)
     print(json.dumps(status, default=str))
+    _write_github_output(status)
     if not status["ok"] and args.alert:
         _send_alert(status)
     return 0 if status["ok"] else 1
+
+
+def _write_github_output(status: dict[str, Any]) -> None:
+    """Expose the verdict code to later workflow steps (``steps.<id>.outputs.status``).
+
+    Only the fixed status code is written (covered / coverage_gap / ...): the
+    repo is public and step outputs are visible. No-op outside GitHub Actions.
+    """
+    path = os.environ.get("GITHUB_OUTPUT")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"status={status['status']}\n")
+    except OSError as exc:  # best effort: never change the exit code
+        print(
+            json.dumps({"github_output": "failed", "error": type(exc).__name__}),
+            file=sys.stderr,
+        )
 
 
 def _load_dotenv() -> None:

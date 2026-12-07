@@ -1340,8 +1340,12 @@
     var im = obj(p.implementation);
     var fillOk = isNum(im.fill_rate) && isNum(im.min_fill_rate) ? im.fill_rate >= im.min_fill_rate : null;
     var sfOk = isNum(im.median_shortfall_bps) && isNum(im.max_median_shortfall_bps) ? im.median_shortfall_bps <= im.max_median_shortfall_bps : null;
+    // The checks only count from min_trades on (pre-registered). Before that a
+    // value past its limit is a note, not a breach.
     var okBadge = function (ok) {
-      return ok === true ? badge('good', 'ok') : ok === false ? badge('critical', 'breach') : null;
+      if (ok === true) return badge('good', 'ok');
+      if (ok !== false) return null;
+      return im.active === false ? badge('neutral', 'past limit, not counted yet', '○') : badge('critical', 'breach');
     };
     body.appendChild(
       kvGroup('Implementation checks', [
@@ -1460,7 +1464,7 @@
         el(
           'div',
           { class: 'calib' + (c.unreliable === true ? ' calib-bad' : '') },
-          el('h3', null, 'Shadow calibration (A replay vs A actual) ', c.unreliable === true ? badge('warning', 'UNRELIABLE') : c.unreliable === false ? badge('good', 'reliable') : null),
+          el('h3', null, 'Shadow calibration (A replay vs A actual) ', c.unreliable === true ? badge('warning', 'UNRELIABLE') : few ? badge('neutral', 'not judged yet', '○') : c.unreliable === false ? badge('good', 'reliable') : null),
           el(
             'dl',
             { class: 'kv-list' },

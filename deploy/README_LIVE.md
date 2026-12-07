@@ -405,7 +405,34 @@ It dispatches its own workflow again only if no other run of that workflow is
 queued or running. Lease refusals and crashes never chain. All runs of one variant share
 a single concurrency group (`live-daemon` / `live-daemon-b`). Chaining keeps a
 trading day covered once *any* session has started. The first session of the day still
-needs the cron, or a manual dispatch if the cron does not fire.
+needs a trigger from outside.
+
+**External triggers (required).** Do not rely on GitHub's cron for this repository: it
+fired 14 times in the first week and not at all on 2026-12-07, so the daemon missed the
+open and the watchdog, which ran on the same cron, never alerted. Use an external
+scheduler (cron-job.org or similar) that POSTs `workflow_dispatch` with a fine-grained
+token (this repository only, Actions: read and write):
+
+```
+POST https://api.github.com/repos/<owner>/<repo>/actions/workflows/<file>/dispatches
+Authorization: Bearer <token>      Accept: application/vnd.github+json
+{"ref": "main"}
+```
+
+| Job | `<file>` | Schedule (timezone **America/New_York**, Mon–Fri) |
+|---|---|---|
+| Start the day | `live_daemon.yaml` | 05:40 |
+| Watchdog | `live_watchdog.yaml` | every 30 min, 06:00–20:00 |
+
+Set the timezone on each job. A job left on the account's local timezone fires at the
+wrong hour: 05:40 Berlin is 23:40 ET the evening before, the session sees a non-trading
+day, exits at once and does not chain.
+
+The watchdog job is what makes the setup self-healing. On a coverage gap it alerts
+(ntfy) and dispatches `live_daemon.yaml` itself, unless a session is already queued or
+running. A missed 05:40 start is therefore repaired at 06:00, and a session that dies
+mid-day is replaced within 30–40 minutes. The token stays in the scheduler only: never
+in the repository, the chat or an issue.
 
 ### Public repo: what is world-readable and how it is protected
 

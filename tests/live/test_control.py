@@ -448,6 +448,25 @@ def test_watchdog_outside_window_and_holiday(watchdog, wd_config, capsys):
     assert run_wd(watchdog, cfg, saturday, capsys)[0] == 0
 
 
+def test_watchdog_writes_only_the_status_code_for_later_steps(
+    watchdog, wd_config, capsys, monkeypatch, tmp_path
+):
+    # the workflow's restart step keys on steps.lease.outputs.status
+    cfg, plane = wd_config
+    out = tmp_path / "gh_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    rc, _ = run_wd(watchdog, cfg, NOW, capsys)
+    assert rc == 1
+    plane.update(lambda s: acquire_lease(s, "vps", 180, NOW), "lease")
+    rc, _ = run_wd(watchdog, cfg, NOW, capsys)
+    assert rc == 0
+    # public repo: the code only, no holder id / timestamps
+    assert out.read_text(encoding="utf-8") == "status=coverage_gap\nstatus=covered\n"
+
+    monkeypatch.delenv("GITHUB_OUTPUT")
+    assert run_wd(watchdog, cfg, NOW, capsys)[0] == 0  # no-op outside Actions
+
+
 def test_watchdog_control_error_and_alert(watchdog, wd_config, capsys, monkeypatch):
     cfg, plane = wd_config
     plane.path.parent.mkdir(parents=True, exist_ok=True)

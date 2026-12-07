@@ -215,6 +215,19 @@ def test_snapshot_content(tmp_path):
     assert [e["ticker"] for e in snap["events"]] == ["FAKE1", "DEMO2"]
 
 
+def test_equity_chart_skips_non_trading_days_but_the_store_keeps_them(tmp_path):
+    # 2026-12-07: a mis-timed trigger started a session at 23:40 ET on Sunday;
+    # startup recorded an equity row for Dec 6 and the chart showed a Sunday
+    store = build_store(tmp_path / "live.db")
+    store.record_equity(date(2026, 12, 6), 100_900.0, et(2026, 12, 6, 23, 40))
+    acct = _snap(store, _broker())["account"]
+    assert [h["day"] for h in acct["equity_history"]] == ["2026-12-03", "2026-12-04"]
+    assert acct["start_date"] == "2026-12-03"
+    # display only: the risk path still sees the row and its high-water mark
+    assert len(store.equity_history()) == 3
+    assert acct["high_water"] == store.high_water() == 100_900.0
+
+
 def test_snapshot_never_fetches_bars_or_writes_trading_state(tmp_path):
     env = make_env(tmp_path, NOW)
     store = env.store

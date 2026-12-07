@@ -638,3 +638,33 @@ def test_watchdog_checks_both_variants():
     )
     assert b["if"].startswith("always()") and "LIVE_B_ENABLED" in b["if"]
     assert "STATE_ENCRYPTION_KEY_B" in b["env"]["STATE_ENCRYPTION_KEY"]
+
+
+def test_watchdog_restarts_only_its_own_variant_on_a_gap():
+    # GitHub's cron stayed silent on 2026-12-07: the watchdog now starts a
+    # session itself, only for status coverage_gap, never next to a live one
+    w = _wf("live_watchdog.yaml")
+    assert w["permissions"]["actions"] == "write"
+    assert "workflow_dispatch" in w[True]  # the external trigger's entry point
+    steps = w["jobs"]["watchdog"]["steps"]
+    for own, cfg, sid in (
+        ("live_daemon.yaml", "config/live.yaml", "lease"),
+        ("live_daemon_b.yaml", "config/live_b.yaml", "lease_b"),
+    ):
+        check = next(s for s in steps if f"--config {cfg} " in s.get("run", ""))
+        assert check["id"] == sid
+        restart = steps[steps.index(check) + 1]
+        assert f"steps.{sid}.outputs.status == 'coverage_gap'" in restart["if"]
+        assert f"gh workflow run {own} " in restart["run"]
+        assert f"--workflow {own} " in restart["run"]
+        assert 'select(.status != "completed")' in restart["run"]
+        other = (
+            "live_daemon_b.yaml" if own == "live_daemon.yaml" else "live_daemon.yaml"
+        )
+        assert other not in restart["run"]
+    a_restart = steps[steps.index(next(s for s in steps if s.get("id") == "lease")) + 1]
+    assert a_restart["if"].startswith("failure()")
+    b_restart = steps[-1]
+    assert (
+        b_restart["if"].startswith("always()") and "LIVE_B_ENABLED" in b_restart["if"]
+    )
